@@ -744,4 +744,77 @@
             renderCloudStatusPill();
         });
     });
+
+   // =========================================================
+    // 8. PRE-LOGIN SYNC GUARD & AUTO-TRIM (CEGAH GAGAL LOGIN)
+    // =========================================================
+    function isLoginFormElement(form) {
+        if (!form) return false;
+        return Boolean(form.querySelector('input[type="password"]'));
+    }
+
+    function sanitizeLoginInputs(container) {
+        if (!container) return;
+        container.querySelectorAll('input[type="text"], input[type="email"], input[type="password"], input[type="tel"]').forEach((inp) => {
+            if (typeof inp.value === 'string' && inp.value !== inp.value.trim()) {
+                inp.value = inp.value.trim();
+                inp.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+        });
+    }
+
+    // Hapus spasi tidak sengaja saat pengguna selesai mengetik / paste di halaman login
+    document.addEventListener('blur', (ev) => {
+        const el = ev.target;
+        if (!el || el.tagName !== 'INPUT') return;
+        const form = el.closest('form');
+        if (!isLoginFormElement(form)) return;
+        if (typeof el.value === 'string' && el.value !== el.value.trim()) {
+            el.value = el.value.trim();
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+    }, true);
+
+    // Tahan submit login sejenak jika sinkronisasi data akun dari Supabase belum selesai
+    document.addEventListener('submit', async (ev) => {
+        const form = ev.target;
+        if (!isLoginFormElement(form)) return;
+
+        // 1. Bersihkan spasi tersembunyi hasil copy-paste WA sebelum divalidasi
+        sanitizeLoginInputs(form);
+
+        // 2. Jika sudah dipastikan sinkron barusan, lanjutkan login normal
+        if (form.dataset.cloud72Ready === '1') {
+            delete form.dataset.cloud72Ready;
+            return;
+        }
+
+        const needsFreshSync = !initialHydrationDone || (Date.now() - lastHydrateAt > 8000);
+        if (!needsFreshSync || !navigator.onLine) return;
+
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+
+        const submitBtn = form.querySelector('button[type="submit"], input[type="submit"], button:not([type="button"])');
+        const prevText = submitBtn ? submitBtn.textContent : '';
+        if (submitBtn) {
+            submitBtn.disabled = true;
+            submitBtn.textContent = '⏳ Menyinkronkan akun...';
+        }
+
+        try {
+            await hydrateFromCloud(true);
+        } finally {
+            if (submitBtn) {
+                submitBtn.disabled = false;
+                submitBtn.textContent = prevText;
+            }
+            form.dataset.cloud72Ready = '1';
+            if (typeof form.requestSubmit === 'function') {
+                form.requestSubmit(submitBtn || undefined);
+            } else {
+                form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+            }
+        }
+    }, true);
 })();
