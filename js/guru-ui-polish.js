@@ -1,15 +1,41 @@
 /* =========================================================
-   TAHAP 79: MODERN APP SHELL PORTAL GURU (SIDEBAR KIRI)
-   - NON-DESTRUKTIF: TIDAK MENGUBAH LOGIKA js/app.js & CLOUD
-   - AUTO-DISCOVERY RUTE ASLI DARI DASHBOARD GURU
-   - 3 TEMA VISUAL 1-KLIK: SLATE EXECUTIVE | CLEAN LIGHT | EMERALD
-   - COLLAPSIBLE DESKTOP SIDEBAR + MOBILE/TABLET SLIDE DRAWER
-   - ADAPTIF MODE CETAK (@media print PUTIH BERSIH HEMAT TINTA)
+   TAHAP 79 (OPSI 3): MODERN APP SHELL PORTAL GURU
+   - SINGLE SOURCE OF TRUTH: REGISTRI RUTE EKSPLISIT
+   - NOL CACHE RUTE DI localStorage (AUTO-HAPUS CACHE LAMA)
+   - VERIFIKASI RUTE OTOMATIS DARI SKRIP PORTAL (ANTI-TABRAKAN)
+   - LONGEST-PREFIX MATCHER UNTUK MENU AKTIF & BREADCRUMB
+   - 3 TEMA VISUAL 1-KLIK + COLLAPSIBLE SIDEBAR + DRAWER MOBILE
    ========================================================= */
 
 const GP79_THEME_KEY = 'gp79_guru_theme_v1';
 const GP79_COLLAPSE_KEY = 'gp79_sidebar_collapsed_v1';
-const GP79_ROUTE_CACHE_KEY = 'gp79_discovered_routes_v1';
+const GP79_LEGACY_CACHE_KEY = 'gp79_discovered_routes_v1';
+
+// ---------------------------------------------------------
+// OVERRIDE MANUAL (OPSIONAL — KOSONGKAN JIKA SUDAH OTOMATIS)
+// Jika ada menu yang memakai alamat khusus di js/app.js,
+// cukup isi alamat persisnya di sini, misal:
+//   presensi: '/guru/intrakurikuler/absensi',
+// ---------------------------------------------------------
+const GP79_MANUAL_OVERRIDES = {
+    // dashboard: '',
+    // penilaian: '/guru/intrakurikuler/penilaian',
+    // presensi: '',
+    // datakelas: '',
+    // rpm: '',
+    // rekap: '',
+    // raport: '',
+    // kokurikuler: '',
+    // ekstrakurikuler: '',
+    // rapat: '',
+    // dokumentasi: '',
+    // program: ''
+};
+
+// Hapus permanen cache rute lama yang pernah tercemar di browser
+try {
+    localStorage.removeItem(GP79_LEGACY_CACHE_KEY);
+} catch (e) {}
 
 const GP79_SVG = {
     home:      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/><path d="M9 21v-6h6v6"/></svg>',
@@ -34,15 +60,249 @@ const GP79_SVG = {
     bolt:      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>'
 };
 
+// ---------------------------------------------------------
+// REGISTRI RUTE EKSPLISIT (SINGLE SOURCE OF TRUTH)
+// - fixed: true  -> rute dikunci permanen, tidak boleh diubah
+// - candidates   -> kandidat rute resmi di js/app.js (diverifikasi di memori)
+// - optional     -> hanya tampil jika rute benar-benar ada di skrip portal
+// ---------------------------------------------------------
+const GP79_ROUTE_REGISTRY = [
+    // Grup 1: Utama
+    {
+        id: 'dashboard',
+        group: 'Utama',
+        label: 'Dashboard Guru',
+        icon: GP79_SVG.home,
+        fixed: true,
+        route: '/guru/dashboard',
+        aliases: ['/guru']
+    },
+
+    // Grup 2: Ekosistem Asesmen & AI
+    {
+        id: 'penilaian',
+        group: 'Ekosistem Asesmen & AI',
+        label: 'Penilaian Akademik',
+        icon: GP79_SVG.clipboard,
+        fixed: true,
+        route: '/guru/intrakurikuler/penilaian'
+    },
+    {
+        id: 'ai_soal',
+        group: 'Ekosistem Asesmen & AI',
+        label: 'Buat Soal AI',
+        icon: GP79_SVG.sparkles,
+        fixed: true,
+        route: '/guru/ai-soal',
+        pillType: 'ai'
+    },
+    {
+        id: 'pdf_soal',
+        group: 'Ekosistem Asesmen & AI',
+        label: 'Upload PDF Soal',
+        icon: GP79_SVG.filePdf,
+        fixed: true,
+        route: '/guru/upload-pdf-soal'
+    },
+    {
+        id: 'bank_soal',
+        group: 'Ekosistem Asesmen & AI',
+        label: 'Gudang Bank Soal',
+        icon: GP79_SVG.archive,
+        fixed: true,
+        route: '/guru/bank-soal',
+        pillType: 'bank'
+    },
+    {
+        id: 'analisis',
+        group: 'Ekosistem Asesmen & AI',
+        label: 'Analisis Nilai & Bobot',
+        icon: GP79_SVG.barChart,
+        fixed: true,
+        route: '/guru/analisis-nilai',
+        pillType: 'paket'
+    },
+    {
+        id: 'perangkat',
+        group: 'Ekosistem Asesmen & AI',
+        label: 'Studio Perangkat',
+        icon: GP79_SVG.layers,
+        fixed: true,
+        route: '/guru/perangkat-asesmen'
+    },
+    {
+        id: 'brankas',
+        group: 'Ekosistem Asesmen & AI',
+        label: 'Brankas Rekap',
+        icon: GP79_SVG.folder,
+        fixed: true,
+        route: '/guru/brankas-asesmen'
+    },
+
+    // Grup 3: Pembelajaran & Kelas (diverifikasi langsung terhadap skrip portal)
+    {
+        id: 'presensi',
+        group: 'Pembelajaran & Kelas',
+        label: 'Presensi Harian',
+        icon: GP79_SVG.calendar,
+        route: '/guru/intrakurikuler/presensi',
+        candidates: [
+            '/guru/intrakurikuler/presensi',
+            '/guru/intrakurikuler/absensi',
+            '/guru/presensi',
+            '/guru/absensi',
+            '/guru/kehadiran'
+        ],
+        lastSegmentPatterns: [/^(presensi|absensi|kehadiran)/i]
+    },
+    {
+        id: 'datakelas',
+        group: 'Pembelajaran & Kelas',
+        label: 'Data Kelas & Siswa',
+        icon: GP79_SVG.users,
+        hideForMapel: true,
+        route: '/guru/intrakurikuler/data-kelas',
+        candidates: [
+            '/guru/intrakurikuler/data-kelas',
+            '/guru/intrakurikuler/kelas',
+            '/guru/intrakurikuler/siswa',
+            '/guru/data-kelas',
+            '/guru/kelas'
+        ],
+        lastSegmentPatterns: [/^(data-?kelas|kelas-?siswa|daftar-?siswa|siswa)$/i]
+    },
+    {
+        id: 'rpm',
+        group: 'Pembelajaran & Kelas',
+        label: 'RPM Mendalam',
+        icon: GP79_SVG.book,
+        route: '/guru/intrakurikuler/rpm',
+        candidates: [
+            '/guru/intrakurikuler/rpm',
+            '/guru/intrakurikuler/modul-ajar',
+            '/guru/intrakurikuler/perangkat-ajar',
+            '/guru/rpm'
+        ],
+        lastSegmentPatterns: [/^(rpm|modul-?ajar|perangkat-?ajar)/i]
+    },
+    {
+        id: 'rekap',
+        group: 'Pembelajaran & Kelas',
+        label: 'Rekap Penilaian',
+        icon: GP79_SVG.folder,
+        route: '/guru/intrakurikuler/rekap-penilaian',
+        candidates: [
+            '/guru/intrakurikuler/rekap-penilaian',
+            '/guru/intrakurikuler/rekap-nilai',
+            '/guru/intrakurikuler/rekap',
+            '/guru/rekap-penilaian',
+            '/guru/rekap-nilai'
+        ],
+        lastSegmentPatterns: [/^rekap-(penilaian|nilai)$/i, /^rekap$/i]
+    },
+    {
+        id: 'raport',
+        group: 'Pembelajaran & Kelas',
+        label: 'Analisis Raport',
+        icon: GP79_SVG.award,
+        hideForMapel: true,
+        route: '/guru/intrakurikuler/raport',
+        candidates: [
+            '/guru/intrakurikuler/raport',
+            '/guru/intrakurikuler/rapor',
+            '/guru/intrakurikuler/analisis-raport',
+            '/guru/intrakurikuler/analisis-rapor',
+            '/guru/raport',
+            '/guru/rapor'
+        ],
+        lastSegmentPatterns: [/^(analisis-?)?raport?$/i]
+    },
+    {
+        id: 'kokurikuler',
+        group: 'Pembelajaran & Kelas',
+        label: 'Kokurikuler',
+        icon: GP79_SVG.compass,
+        route: '/guru/kokurikuler',
+        candidates: [
+            '/guru/kokurikuler',
+            '/guru/kokurikuler/p5',
+            '/guru/p5'
+        ],
+        lastSegmentPatterns: [/^(kokurikuler|p5)$/i]
+    },
+    {
+        id: 'ekstrakurikuler',
+        group: 'Pembelajaran & Kelas',
+        label: 'Ekstrakurikuler',
+        icon: GP79_SVG.flag,
+        route: '/guru/ekstrakurikuler',
+        candidates: [
+            '/guru/ekstrakurikuler',
+            '/guru/ekskul'
+        ],
+        lastSegmentPatterns: [/^(ekstrakurikuler|ekskul)$/i]
+    },
+
+    // Grup 4: Kolaborasi Sekolah (hanya tampil bila rutenya benar-benar ada di skrip portal)
+    {
+        id: 'rapat',
+        group: 'Kolaborasi Sekolah',
+        label: 'Rapat & Notulen',
+        icon: GP79_SVG.message,
+        optional: true,
+        route: '/guru/rapat',
+        candidates: [
+            '/guru/rapat',
+            '/guru/rapat-notulen',
+            '/guru/notulen',
+            '/guru/hbg'
+        ],
+        lastSegmentPatterns: [/^(rapat|notulen|hbg)/i]
+    },
+    {
+        id: 'dokumentasi',
+        group: 'Kolaborasi Sekolah',
+        label: 'Setor Dokumentasi',
+        icon: GP79_SVG.camera,
+        optional: true,
+        route: '/guru/setor-dokumentasi',
+        candidates: [
+            '/guru/setor-dokumentasi',
+            '/guru/dokumentasi',
+            '/guru/laporan-dokumentasi',
+            '/guru/setor'
+        ],
+        lastSegmentPatterns: [/^(setor|dokumentasi|laporan-?dokumentasi)/i]
+    },
+    {
+        id: 'program',
+        group: 'Kolaborasi Sekolah',
+        label: 'Program Sekolah',
+        icon: GP79_SVG.flag,
+        optional: true,
+        route: '/guru/program-sekolah',
+        candidates: [
+            '/guru/program-sekolah',
+            '/guru/program'
+        ],
+        lastSegmentPatterns: [/^program(-?sekolah)?$/i]
+    }
+];
+
 window._gp79State = {
-    theme: localStorage.getItem(GP79_THEME_KEY) || 'slate', // 'slate' | 'light' | 'emerald'
+    theme: localStorage.getItem(GP79_THEME_KEY) || 'slate',
     collapsed: localStorage.getItem(GP79_COLLAPSE_KEY) === '1',
     mobileOpen: false,
-    quickMenuOpen: false
+    quickMenuOpen: false,
+    // Hasil verifikasi rute di memori saja (TIDAK PERNAH masuk localStorage)
+    scriptsVerified: false,
+    detectedCodeRoutes: [],
+    resolvedRouteMap: {},
+    activeRegistry: []
 };
 
 // =========================================================
-// 1. HELPER SESI, ROUTE & AUTO-DISCOVERY RUTE PORTAL LAMA
+// 1. HELPER NORMALISASI & VERIFIKASI RUTE DARI SKRIP PORTAL
 // =========================================================
 function gp79Esc(str) {
     if (typeof escapeHtml === 'function') return escapeHtml(str);
@@ -54,8 +314,15 @@ function gp79Esc(str) {
         .replace(/'/g, '&#39;');
 }
 
+function gp79NormPath(p) {
+    let s = String(p || '/').trim().replace(/^#/, '').split('?')[0] || '/';
+    if (!s.startsWith('/')) s = '/' + s;
+    if (s.length > 1) s = s.replace(/\/+$/, '');
+    return s;
+}
+
 function gp79GetHashPath() {
-    return (window.location.hash.replace(/^#/, '').split('?')[0] || '/').trim();
+    return gp79NormPath(window.location.hash || '/');
 }
 
 function gp79GetSession() {
@@ -83,72 +350,178 @@ function gp79GetSchoolMeta(sess) {
     };
 }
 
-function gp79GetDiscoveredRoutes() {
+// Baca literal rute '/guru/...' langsung dari file js/*.js portal (read-only, same-origin)
+// sehingga tidak tercemar teks tombol DOM dan selalu 100% sesuai router asli
+async function gp79VerifyRoutesFromPortalScripts() {
+    if (window._gp79State.scriptsVerified) return;
+    window._gp79State.scriptsVerified = true;
+
+    const foundSet = new Set();
     try {
-        const raw = localStorage.getItem(GP79_ROUTE_CACHE_KEY);
-        const obj = raw ? JSON.parse(raw) : {};
-        return (obj && typeof obj === 'object') ? obj : {};
-    } catch (e) {
-        return {};
-    }
-}
+        const origin = window.location.origin;
+        const scriptEls = Array.from(document.querySelectorAll('script[src]'));
+        const localJsUrls = scriptEls
+            .map(el => {
+                try {
+                    const u = new URL(el.getAttribute('src'), window.location.href);
+                    if (u.origin !== origin) return '';
+                    if (!/\/js\/[^/]+\.js$/i.test(u.pathname)) return '';
+                    if (/\/js\/(guru-ui-polish|cloud-config)\.js$/i.test(u.pathname)) return '';
+                    return u.href;
+                } catch {
+                    return '';
+                }
+            })
+            .filter(Boolean);
 
-function gp79SaveDiscoveredRoutes(map) {
-    try {
-        localStorage.setItem(GP79_ROUTE_CACHE_KEY, JSON.stringify(map));
-    } catch (e) {}
-}
+        const texts = await Promise.all(
+            localJsUrls.map(url =>
+                fetch(url, { cache: 'force-cache' })
+                    .then(r => (r.ok ? r.text() : ''))
+                    .catch(() => '')
+            )
+        );
 
-// Otomatis memindai tombol/tautan asli di halaman Guru agar rute lama selalu 100% cocok
-function gp79HarvestPortalRoutesFromDOM() {
-    const appEl = document.getElementById('app');
-    if (!appEl) return;
-
-    const routes = gp79GetDiscoveredRoutes();
-    let changed = false;
-
-    const classifyAndStore = (text, path) => {
-        if (!path || !path.startsWith('/guru/')) return;
-        const t = String(text || '').toLowerCase();
-        const p = String(path).toLowerCase();
-
-        const setIf = (key) => {
-            if (routes[key] !== path) {
-                routes[key] = path;
-                changed = true;
+        const routeRegex = /['"`]#?(\/guru(?:\/[a-zA-Z0-9_-]+)+)\/?['"`]/g;
+        texts.forEach(txt => {
+            if (!txt) return;
+            let m;
+            while ((m = routeRegex.exec(txt)) !== null) {
+                const clean = gp79NormPath(m[1]);
+                if (clean && !clean.includes('${')) {
+                    foundSet.add(clean);
+                }
             }
-        };
+        });
+    } catch (e) {
+        console.warn('[Tahap 79 - Verifikasi Rute Skrip]', e);
+    }
 
-        if (p.includes('presensi') || p.includes('absen') || t.includes('presensi')) setIf('presensi');
-        else if (p.includes('rekap') && !p.includes('presensi') && !p.includes('absen')) setIf('rekap');
-        else if (p.includes('penilaian') && !p.includes('rekap')) setIf('penilaian');
-        else if (p.includes('rpm') || t.includes('rpm') || t.includes('modul ajar')) setIf('rpm');
-        else if (p.includes('rapor') || t.includes('rapor')) setIf('raport');
-        else if (p.includes('kelas') || p.includes('siswa') || t.includes('data kelas')) setIf('datakelas');
-        else if (p.includes('kokurikuler') || t.includes('kokurikuler') || t.includes('p5')) setIf('kokurikuler');
-        else if (p.includes('ekstra') || t.includes('ekstra')) setIf('ekstrakurikuler');
-        else if (p.includes('rapat') || p.includes('notulen') || t.includes('rapat')) setIf('rapat');
-        else if (p.includes('setor') || p.includes('dokumentasi') || t.includes('dokumentasi')) setIf('dokumentasi');
-        else if (p.includes('program') || t.includes('program sekolah')) setIf('program');
-    };
+    window._gp79State.detectedCodeRoutes = Array.from(foundSet).sort();
+    gp79ResolveAllRoutes();
+    gp79SyncShell();
+}
 
-    appEl.querySelectorAll('a[href*="#/guru/"], button[onclick*="/guru/"], [onclick*="navigateTo"], [onclick*="location.hash"]').forEach(el => {
-        if (el.closest('#guru-an73-shortcut-strip, #guru-ai77-asesmen-bar')) return;
-        const href = el.getAttribute('href') || '';
-        const onclick = el.getAttribute('onclick') || '';
-        const txt = (el.textContent || '').trim();
+// Resolusi rute anti-tabrakan: 1 rute hanya boleh dimiliki 1 menu
+function gp79ResolveAllRoutes() {
+    const codeRoutes = window._gp79State.detectedCodeRoutes || [];
+    const codeLowerMap = new Map(codeRoutes.map(r => [r.toLowerCase(), r]));
+    const claimed = new Set();
+    const resolved = {};
 
-        const mHref = href.match(/#(\/guru\/[a-zA-Z0-9_\-\/]+)/);
-        if (mHref) classifyAndStore(txt, mHref[1]);
-
-        const mClick = onclick.match(/['"]#?(\/guru\/[a-zA-Z0-9_\-\/]+)['"]/);
-        if (mClick) classifyAndStore(txt, mClick[1]);
+    // Fase 1: Kunci semua manual override & rute tetap (Tahap 73-78 + Dashboard + Penilaian)
+    GP79_ROUTE_REGISTRY.forEach(item => {
+        const manual = GP79_MANUAL_OVERRIDES[item.id];
+        if (manual && String(manual).trim()) {
+            const norm = gp79NormPath(manual);
+            resolved[item.id] = { route: norm, verified: true, source: 'override' };
+            claimed.add(norm.toLowerCase());
+            return;
+        }
+        if (item.fixed) {
+            const norm = gp79NormPath(item.route);
+            resolved[item.id] = { route: norm, verified: true, source: 'fixed' };
+            claimed.add(norm.toLowerCase());
+        }
     });
 
-    if (changed) gp79SaveDiscoveredRoutes(routes);
+    // Fase 2: Cocokkan kandidat eksplisit terhadap rute asli yang ditemukan di skrip portal
+    GP79_ROUTE_REGISTRY.forEach(item => {
+        if (resolved[item.id]) return;
+
+        const candidates = Array.isArray(item.candidates) ? item.candidates : [item.route];
+        for (const cand of candidates) {
+            const low = gp79NormPath(cand).toLowerCase();
+            if (codeLowerMap.has(low) && !claimed.has(low)) {
+                const real = codeLowerMap.get(low);
+                resolved[item.id] = { route: real, verified: true, source: 'script-exact' };
+                claimed.add(low);
+                return;
+            }
+        }
+    });
+
+    // Fase 3: Jika belum ketemu di kandidat, cek kecocokan ketat pada segmen terakhir saja
+    GP79_ROUTE_REGISTRY.forEach(item => {
+        if (resolved[item.id]) return;
+        const patterns = Array.isArray(item.lastSegmentPatterns) ? item.lastSegmentPatterns : [];
+
+        if (patterns.length > 0 && codeRoutes.length > 0) {
+            const hit = codeRoutes.find(r => {
+                const low = r.toLowerCase();
+                if (claimed.has(low)) return false;
+                const segs = low.split('/').filter(Boolean);
+                const lastSeg = segs[segs.length - 1] || '';
+                return patterns.some(rx => rx.test(lastSeg));
+            });
+            if (hit) {
+                resolved[item.id] = { route: hit, verified: true, source: 'script-segment' };
+                claimed.add(hit.toLowerCase());
+                return;
+            }
+        }
+
+        // Fallback aman: menu opsional disembunyikan jika tidak eksis di skrip; menu inti pakai default
+        resolved[item.id] = {
+            route: gp79NormPath(item.route),
+            verified: false,
+            hidden: Boolean(item.optional && codeRoutes.length > 0),
+            source: 'fallback'
+        };
+    });
+
+    window._gp79State.resolvedRouteMap = resolved;
 }
 
-// Hitung lencana angka langsung dari data Analisis Nilai & Gudang Bank Soal
+// Alat diagnostik 1-baris untuk Console (F12): ketik gp79InspectRoutes()
+window.gp79InspectRoutes = function () {
+    const rows = GP79_ROUTE_REGISTRY.map(item => {
+        const res = window._gp79State.resolvedRouteMap[item.id] || {};
+        return {
+            id: item.id,
+            menu: item.label,
+            routeDipakai: res.route || item.route,
+            status: res.hidden ? 'disembunyikan' : (res.source || 'default')
+        };
+    });
+    console.table(rows);
+    console.log('Semua rute /guru/... yang ditemukan di skrip portal:', window._gp79State.detectedCodeRoutes);
+    return rows;
+};
+
+// =========================================================
+// 2. LONGEST-PREFIX MATCHER (MENU AKTIF & BREADCRUMB PRESISI)
+// =========================================================
+function gp79FindBestActiveItem(items, currentPath) {
+    const cur = gp79NormPath(currentPath).toLowerCase();
+    let bestItem = null;
+    let bestScore = -1;
+
+    items.forEach(it => {
+        const checkList = [it.resolvedRoute, ...(it.aliases || [])]
+            .filter(Boolean)
+            .map(r => gp79NormPath(r).toLowerCase());
+
+        checkList.forEach(r => {
+            if (cur === r) {
+                const score = 10000 + r.length;
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestItem = it;
+                }
+            } else if (cur.startsWith(r + '/')) {
+                const score = r.length;
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestItem = it;
+                }
+            }
+        });
+    });
+
+    return bestItem;
+}
+
 function gp79GetLiveBadges(sess, school, classId) {
     let paketCount = 0;
     let bankCount = 0;
@@ -170,182 +543,57 @@ function gp79GetLiveBadges(sess, school, classId) {
     return { paketCount, bankCount };
 }
 
-// =========================================================
-// 2. DEFINISI STRUKTUR MENU SIDEBAR (4 GRUP TERATUR)
-// =========================================================
-function gp79BuildNavGroups(sess, school, classId, isGuruMapel) {
-    const disc = gp79GetDiscoveredRoutes();
+function gp79BuildResolvedGroups(sess, school, classId, isGuruMapel) {
+    if (!Object.keys(window._gp79State.resolvedRouteMap || {}).length) {
+        gp79ResolveAllRoutes();
+    }
+
     const badges = gp79GetLiveBadges(sess, school, classId);
     const isKepsek = String(sess?.role || '').toLowerCase() === 'kepsek';
+    const resolvedMap = window._gp79State.resolvedRouteMap;
 
-    const groups = [
-        {
-            title: 'Utama',
-            items: [
-                {
-                    id: 'dashboard',
-                    label: isKepsek ? 'Dashboard Kepsek' : 'Dashboard Guru',
-                    route: isKepsek ? '/kepsek/dashboard' : '/guru/dashboard',
-                    icon: GP79_SVG.home,
-                    match: (p) => p === '/guru/dashboard' || p === '/guru' || p === '/guru/'
-                }
-            ]
-        },
-        {
-            title: 'Ekosistem Asesmen & AI',
-            items: [
-                {
-                    id: 'penilaian',
-                    label: 'Penilaian Akademik',
-                    route: disc.penilaian || '/guru/intrakurikuler/penilaian',
-                    icon: GP79_SVG.clipboard,
-                    match: (p) => p.includes('/penilaian') && !p.includes('rekap')
-                },
-                {
-                    id: 'ai_soal',
-                    label: 'Buat Soal AI',
-                    route: '/guru/ai-soal',
-                    icon: GP79_SVG.sparkles,
-                    pill: 'AI',
-                    pillTone: 'ai',
-                    match: (p) => p.startsWith('/guru/ai-soal')
-                },
-                {
-                    id: 'pdf_soal',
-                    label: 'Upload PDF Soal',
-                    route: '/guru/upload-pdf-soal',
-                    icon: GP79_SVG.filePdf,
-                    match: (p) => p.startsWith('/guru/upload-pdf-soal')
-                },
-                {
-                    id: 'bank_soal',
-                    label: 'Gudang Bank Soal',
-                    route: '/guru/bank-soal',
-                    icon: GP79_SVG.archive,
-                    pill: badges.bankCount > 0 ? String(badges.bankCount) : '',
-                    match: (p) => p.startsWith('/guru/bank-soal')
-                },
-                {
-                    id: 'analisis',
-                    label: 'Analisis Nilai & Bobot',
-                    route: '/guru/analisis-nilai',
-                    icon: GP79_SVG.barChart,
-                    pill: badges.paketCount > 0 ? String(badges.paketCount) : '',
-                    match: (p) => p.startsWith('/guru/analisis-nilai')
-                },
-                {
-                    id: 'perangkat',
-                    label: 'Studio Perangkat',
-                    sub: 'KKTP, Kisi-Kisi, Remedial',
-                    route: '/guru/perangkat-asesmen',
-                    icon: GP79_SVG.layers,
-                    match: (p) => p.startsWith('/guru/perangkat-asesmen')
-                },
-                {
-                    id: 'brankas',
-                    label: 'Brankas Rekap',
-                    route: '/guru/brankas-asesmen',
-                    icon: GP79_SVG.folder,
-                    match: (p) => p.startsWith('/guru/brankas-asesmen')
-                }
-            ]
-        },
-        {
-            title: 'Pembelajaran & Kelas',
-            items: [
-                {
-                    id: 'presensi',
-                    label: 'Presensi Harian',
-                    route: disc.presensi || '/guru/intrakurikuler/presensi',
-                    icon: GP79_SVG.calendar,
-                    match: (p) => p.includes('presensi') || p.includes('absen')
-                },
-                !isGuruMapel ? {
-                    id: 'datakelas',
-                    label: 'Data Kelas & Siswa',
-                    route: disc.datakelas || '/guru/intrakurikuler/data-kelas',
-                    icon: GP79_SVG.users,
-                    match: (p) => p.includes('data-kelas') || p.includes('datakelas')
-                } : null,
-                {
-                    id: 'rpm',
-                    label: 'RPM Mendalam',
-                    route: disc.rpm || '/guru/intrakurikuler/rpm',
-                    icon: GP79_SVG.book,
-                    match: (p) => p.includes('/rpm')
-                },
-                {
-                    id: 'rekap',
-                    label: 'Rekap Penilaian',
-                    route: disc.rekap || '/guru/intrakurikuler/rekap-penilaian',
-                    icon: GP79_SVG.folder,
-                    match: (p) => p.includes('rekap') && !p.includes('presensi') && !p.includes('brankas')
-                },
-                !isGuruMapel ? {
-                    id: 'raport',
-                    label: 'Analisis Raport',
-                    route: disc.raport || '/guru/intrakurikuler/raport',
-                    icon: GP79_SVG.award,
-                    match: (p) => p.includes('rapor')
-                } : null,
-                {
-                    id: 'kokurikuler',
-                    label: 'Kokurikuler',
-                    route: disc.kokurikuler || '/guru/kokurikuler',
-                    icon: GP79_SVG.compass,
-                    match: (p) => p.includes('kokurikuler')
-                },
-                {
-                    id: 'ekstrakurikuler',
-                    label: 'Ekstrakurikuler',
-                    route: disc.ekstrakurikuler || '/guru/ekstrakurikuler',
-                    icon: GP79_SVG.flag,
-                    match: (p) => p.includes('ekstra')
-                }
-            ].filter(Boolean)
-        },
-        {
-            title: 'Kolaborasi Sekolah',
-            items: [
-                disc.rapat ? {
-                    id: 'rapat',
-                    label: 'Rapat & Notulen',
-                    route: disc.rapat,
-                    icon: GP79_SVG.message,
-                    match: (p) => p.includes('rapat') || p.includes('notulen')
-                } : null,
-                disc.dokumentasi ? {
-                    id: 'dokumentasi',
-                    label: 'Setor Dokumentasi',
-                    route: disc.dokumentasi,
-                    icon: GP79_SVG.camera,
-                    match: (p) => p.includes('setor') || p.includes('dokumentasi')
-                } : null,
-                disc.program ? {
-                    id: 'program',
-                    label: 'Program Sekolah',
-                    route: disc.program,
-                    icon: GP79_SVG.flag,
-                    match: (p) => p.includes('program')
-                } : null
-            ].filter(Boolean)
+    const flatItems = [];
+    const groupOrder = ['Utama', 'Ekosistem Asesmen & AI', 'Pembelajaran & Kelas', 'Kolaborasi Sekolah'];
+    const groupBucket = new Map(groupOrder.map(g => [g, []]));
+
+    GP79_ROUTE_REGISTRY.forEach(def => {
+        if (def.hideForMapel && isGuruMapel) return;
+        const rInfo = resolvedMap[def.id] || { route: def.route, hidden: Boolean(def.optional) };
+        if (rInfo.hidden) return;
+
+        let resolvedRoute = rInfo.route;
+        let label = def.label;
+        if (def.id === 'dashboard' && isKepsek) {
+            resolvedRoute = '/kepsek/dashboard';
+            label = 'Dashboard Kepsek';
         }
-    ];
 
-    // Jangan tampilkan grup Kolaborasi jika rute belum ditemukan di dashboard
-    return groups.filter(g => g.items.length > 0);
-}
+        let pill = '';
+        let pillTone = '';
+        if (def.pillType === 'ai') { pill = 'AI'; pillTone = 'ai'; }
+        else if (def.pillType === 'bank' && badges.bankCount > 0) { pill = String(badges.bankCount); }
+        else if (def.pillType === 'paket' && badges.paketCount > 0) { pill = String(badges.paketCount); }
 
-function gp79FindActiveBreadcrumb(groups, path) {
-    const p = path.toLowerCase();
-    for (const g of groups) {
-        for (const it of g.items) {
-            if (it.match && it.match(p)) {
-                return { group: g.title, label: it.label };
-            }
-        }
-    }
-    return { group: 'Portal Guru', label: 'Ruang Kerja' };
+        const item = {
+            ...def,
+            label,
+            resolvedRoute,
+            pill,
+            pillTone
+        };
+        flatItems.push(item);
+        if (groupBucket.has(def.group)) groupBucket.get(def.group).push(item);
+    });
+
+    window._gp79State.activeRegistry = flatItems;
+
+    const groups = [];
+    groupOrder.forEach(title => {
+        const items = groupBucket.get(title) || [];
+        if (items.length > 0) groups.push({ title, items });
+    });
+
+    return { groups, flatItems };
 }
 
 // =========================================================
@@ -360,9 +608,7 @@ function gp79GetInitials(name = 'G') {
 function gp79ShouldActivateShell() {
     const path = gp79GetHashPath().toLowerCase();
     if (!path.startsWith('/guru')) return false;
-    const sess = gp79GetSession();
-    if (!sess) return false;
-    return true;
+    return Boolean(gp79GetSession());
 }
 
 function gp79DeactivateShell() {
@@ -376,29 +622,22 @@ function gp79DeactivateShell() {
         'gp79-route-dashboard',
         'gp79-route-penilaian'
     );
-    const sb = document.getElementById('gp79-sidebar');
-    const tb = document.getElementById('gp79-topbar');
-    const bd = document.getElementById('gp79-backdrop');
-    if (sb) sb.style.display = 'none';
-    if (tb) tb.style.display = 'none';
-    if (bd) bd.style.display = 'none';
+    ['gp79-sidebar', 'gp79-topbar', 'gp79-backdrop'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.style.display = 'none';
+    });
 }
 
-// Rapikan navbar duplikat bawaan di dalam #app secara aman tanpa menyentuh kartu konten
-function gp79TidyLegacyHeadersInApp(path) {
+function gp79TidyLegacyHeadersInApp(activeItem) {
     const appEl = document.getElementById('app');
     if (!appEl) return;
 
-    const lowerPath = path.toLowerCase();
-    const isDashboard = lowerPath === '/guru/dashboard' || lowerPath === '/guru' || lowerPath === '/guru/';
-    const isPenilaian = lowerPath.includes('/penilaian') && !lowerPath.includes('rekap');
+    const activeId = activeItem?.id || '';
+    document.body.classList.toggle('gp79-route-dashboard', activeId === 'dashboard');
+    document.body.classList.toggle('gp79-route-penilaian', activeId === 'penilaian');
 
-    document.body.classList.toggle('gp79-route-dashboard', isDashboard);
-    document.body.classList.toggle('gp79-route-penilaian', isPenilaian);
-
-    // Sembunyikan hanya top navbar bawaan yang berisi identitas akun + tombol Keluar (sudah ada di Slim Topbar)
     appEl.querySelectorAll(':scope > header, :scope > .navbar, :scope > .topbar, :scope > div > header').forEach(hdr => {
-        if (hdr.classList.contains('ks-setor-topbar')) return; // pertahankan sub-bar halaman modular (berisi pemilih kelas)
+        if (hdr.classList.contains('ks-setor-topbar')) return;
         const txt = (hdr.textContent || '').toLowerCase();
         if (txt.includes('keluar') && (txt.includes('eduadmin') || txt.includes('portal guru'))) {
             hdr.classList.add('gp79-hidden-legacy-nav');
@@ -444,8 +683,6 @@ function gp79SyncShell() {
         }
 
         const path = gp79GetHashPath();
-        gp79HarvestPortalRoutesFromDOM();
-
         const sess = gp79GetSession();
         const { school, allowedClasses, isGuruMapel } = gp79GetSchoolMeta(sess);
         const activeClass = allowedClasses[0] || { id: sess?.classId || '', namaKelas: sess?.className || '' };
@@ -456,21 +693,21 @@ function gp79SyncShell() {
         tb.style.display = '';
         bd.style.display = '';
 
-        // Terapkan kelas body & tema aktif
         document.body.classList.add('gp79-guru-shell');
         document.body.classList.toggle('gp79-collapsed', Boolean(st.collapsed));
         document.body.classList.toggle('gp79-mobile-open', Boolean(st.mobileOpen));
         document.body.classList.remove('gp79-theme-slate', 'gp79-theme-light', 'gp79-theme-emerald');
         document.body.classList.add(`gp79-theme-${st.theme || 'slate'}`);
 
-        const groups = gp79BuildNavGroups(sess, school, activeClass.id, isGuruMapel);
-        const crumb = gp79FindActiveBreadcrumb(groups, path);
-        const lowerPath = path.toLowerCase();
+        const { groups, flatItems } = gp79BuildResolvedGroups(sess, school, activeClass.id, isGuruMapel);
+        const activeItem = gp79FindBestActiveItem(flatItems, path);
+        const crumbGroup = activeItem ? activeItem.group : 'Portal Guru';
+        const crumbLabel = activeItem ? activeItem.label : 'Ruang Kerja';
+
         const roleLabel = String(sess?.role || '').toLowerCase() === 'kepsek'
             ? 'Mode Pantau Kepsek'
             : (isGuruMapel ? 'Guru Mata Pelajaran' : (activeClass.namaKelas ? `Guru ${activeClass.namaKelas}` : 'Guru Kelas'));
 
-        // Render Sidebar
         sb.innerHTML = `
             <div class="gp79-sb-head">
                 <div class="gp79-brand-logo">${gp79Esc(gp79GetInitials(school.nama || 'EA'))}</div>
@@ -485,12 +722,12 @@ function gp79SyncShell() {
                     <div class="gp79-nav-group">
                         <div class="gp79-group-title">${gp79Esc(g.title)}</div>
                         ${g.items.map(it => {
-                            const isActive = Boolean(it.match && it.match(lowerPath));
+                            const isActive = Boolean(activeItem && activeItem.id === it.id);
                             return `
                                 <button type="button"
                                     class="gp79-nav-item ${isActive ? 'is-active' : ''}"
-                                    title="${gp79Esc(it.label)}"
-                                    onclick="gp79Go('${gp79Esc(it.route)}')">
+                                    title="${gp79Esc(it.label)} (${gp79Esc(it.resolvedRoute)})"
+                                    onclick="gp79GoById('${gp79Esc(it.id)}')">
                                     <span class="gp79-nav-ico">${it.icon}</span>
                                     <span class="gp79-nav-label">${gp79Esc(it.label)}</span>
                                     ${it.pill ? `<span class="gp79-nav-pill ${it.pillTone === 'ai' ? 'is-ai' : ''}">${gp79Esc(it.pill)}</span>` : ''}
@@ -521,16 +758,15 @@ function gp79SyncShell() {
             </div>
         `;
 
-        // Render Slim Topbar
         tb.innerHTML = `
             <div class="gp79-tb-left">
                 <button type="button" class="gp79-hamburger" aria-label="Buka Menu" onclick="gp79ToggleMobileDrawer()">
                     ${GP79_SVG.menu}
                 </button>
                 <div class="gp79-breadcrumb">
-                    <span class="gp79-bc-group">${gp79Esc(crumb.group)}</span>
+                    <span class="gp79-bc-group">${gp79Esc(crumbGroup)}</span>
                     <span class="gp79-bc-sep">›</span>
-                    <strong class="gp79-bc-page">${gp79Esc(crumb.label)}</strong>
+                    <strong class="gp79-bc-page">${gp79Esc(crumbLabel)}</strong>
                 </div>
             </div>
 
@@ -571,23 +807,41 @@ function gp79SyncShell() {
             </div>
         `;
 
-        gp79TidyLegacyHeadersInApp(path);
+        gp79TidyLegacyHeadersInApp(activeItem);
     } catch (err) {
         console.error('[Tahap 79 - Guru App Shell]', err);
     }
 }
 
 // =========================================================
-// 4. INTERAKSI NAVIGASI, TEMA, DRAWER & LOGOUT AMAN
+// 4. INTERAKSI NAVIGASI GANDA (ROUTE / ACTION), TEMA & LOGOUT
 // =========================================================
-function gp79Go(route) {
+function gp79GoById(itemId) {
+    const item = (window._gp79State.activeRegistry || []).find(x => x.id === itemId);
+    if (!item) return;
+
     window._gp79State.mobileOpen = false;
     window._gp79State.quickMenuOpen = false;
     document.body.classList.remove('gp79-mobile-open');
+
+    if (typeof item.action === 'function') {
+        item.action();
+        setTimeout(gp79SyncShell, 80);
+        return;
+    }
+    gp79Go(item.resolvedRoute || item.route);
+}
+
+function gp79Go(route) {
+    if (!route) return;
+    window._gp79State.mobileOpen = false;
+    window._gp79State.quickMenuOpen = false;
+    document.body.classList.remove('gp79-mobile-open');
+    const clean = gp79NormPath(route);
     if (typeof navigateTo === 'function') {
-        navigateTo(route);
+        navigateTo(clean);
     } else {
-        window.location.hash = '#' + route;
+        window.location.hash = '#' + clean;
     }
     setTimeout(gp79SyncShell, 80);
 }
@@ -625,7 +879,6 @@ function gp79DoLogout() {
         window.logout();
         return;
     }
-    // Cek tombol Keluar bawaan pada DOM agar memakai alur logout asli portal
     const legacyBtn = Array.from(document.querySelectorAll('#app button')).find(b =>
         (b.textContent || '').trim().toLowerCase() === 'keluar'
     );
@@ -650,24 +903,27 @@ document.addEventListener('click', () => {
 });
 
 // =========================================================
-// 5. HOOK OTOMATIS KE ROUTER & PERUBAHAN DOM
+// 5. HOOK OTOMATIS KE ROUTER & INISIALISASI
 // =========================================================
 window.addEventListener('hashchange', () => {
     window._gp79State.mobileOpen = false;
     window._gp79State.quickMenuOpen = false;
-    setTimeout(gp79SyncShell, 90);
+    setTimeout(gp79SyncShell, 80);
 });
 
 window.addEventListener('DOMContentLoaded', () => {
+    gp79ResolveAllRoutes();
+    gp79VerifyRoutesFromPortalScripts();
+
     const appEl = document.getElementById('app');
     if (appEl && typeof MutationObserver !== 'undefined') {
         let timer = 0;
         const obs = new MutationObserver(() => {
             if (timer) clearTimeout(timer);
-            timer = setTimeout(gp79SyncShell, 140);
+            timer = setTimeout(gp79SyncShell, 150);
         });
         obs.observe(appEl, { childList: true, subtree: true });
     }
-    setTimeout(gp79SyncShell, 260);
-    setTimeout(gp79SyncShell, 750);
+    setTimeout(gp79SyncShell, 220);
+    setTimeout(gp79SyncShell, 650);
 });
