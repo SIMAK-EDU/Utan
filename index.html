@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Portal Administrasi & Asesmen Pendidikan</title>
+    
+    <!-- Font Profesional & Mudah Dibaca: Plus Jakarta Sans -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    
+    <!-- Menghubungkan File Gaya Utama -->
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+    <!-- Wadah Utama: Seluruh halaman akan dirender secara dinamis di sini -->
+    <div id="app"></div>
+
+    <!-- Wadah Notifikasi Melayang (Toast) -->
+    <div id="toast-container" aria-live="polite"></div>
+
+    <!-- === PENANDA SCRIPT MODUL (TAHAP 2-5 AKAN DITEMPATKAN SEBELUM BARIS DI BAWAH INI) === -->
+    <script src="js/guru-pages.js"></script>
+    <script src="js/data-kelas.js"></script>
+    <script src="js/presensi.js"></script>
+    <script src="js/rekap-dan-portal.js"></script>
+    <script src="js/asesmen-hub.js"></script>
+    <script src="js/asesmen-builder.js"></script>
+    <script src="js/penilaian-akademik.js"></script>
+    <script src="js/rekap-penilaian.js"></script>
+    <script src="js/penilaian-dpl.js"></script>
+    <script src="js/rekap-dpl.js"></script>
+    <script src="js/analisis-raport.js"></script>
+    <script src="js/kokurikuler-program.js"></script>
+    <script src="js/kokurikuler-formatif.js"></script>
+    <script src="js/kokurikuler-sumatif.js"></script>
+    <script src="js/kokurikuler-rapor-eval.js"></script>
+    <script src="js/ekskul-peserta.js"></script>
+    <script src="js/ekskul-latihan-nilai.js"></script>
+    <script src="js/ekskul-rapor.js"></script>
+    <script src="js/portal-siswa.js"></script>
+    <script src="js/asesmen-pantau.js"></script>
+    <script src="js/asesmen-sas.js"></script>
+    <script src="js/admin-core.js"></script>
+    <script src="js/admin-control.js"></script>
+    <script src="js/admin-data-logs.js"></script>
+    <script src="js/tenant-mapel-core.js"></script>
+    <script src="js/admin-accounts-v2.js"></script>
+    <script src="js/guru-mapel-routing.js"></script>
+    <script src="js/guru-rbac-substitute.js"></script>
+    <script src="js/login-guru-v2.js"></script>
+    <script src="js/guru-mapel-ui-v2.js"></script>
+    <script src="js/login-siswa-v2.js"></script>
+    <script src="js/cek-akun-v2.js"></script>
+    <script src="js/kepsek-portal.js"></script>
+    <script src="js/kepsek-profil-sekolah.js"></script>
+    <script src="js/kepsek-manajemen-gtk.js"></script>
+    <script src="js/kepsek-gtk-kehadiran.js"></script>
+    <script src="js/kepsek-gtk-pkg.js"></script>
+    <script src="js/kepsek-peserta-didik.js"></script>
+    <script src="js/kepsek-pd-ews-mutasi.js"></script>
+    <!-- Pustaka Pembaca DOCX & Excel Langsung di Browser (Tahap 43) -->
+    <script src="https://cdn.jsdelivr.net/npm/mammoth@1.8.0/mammoth.browser.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+    <script src="js/edu-file-vault.js"></script>
+    <script src="js/kepsek-kurikulum.js"></script>
+    <script src="js/kepsek-kurikulum-jadwal-cp.js"></script>
+    <script src="js/kepsek-kurikulum-perangkat.js"></script>
+    <script src="js/kepsek-supervisi.js"></script>
+    <script src="js/kepsek-supervisi-penilaian.js"></script>
+    <script src="js/kepsek-supervisi-hasil.js"></script>
+    <script src="js/kepsek-program-kerja.js"></script>
+    <script src="js/kepsek-proker-guru.js"></script>
+    <script src="js/kepsek-proker-bukti.js"></script>
+    <script src="js/kepsek-monev.js"></script>
+    <script src="js/kepsek-monev-instrumen.js"></script>
+    <script src="js/kepsek-monev-temuan-laporan.js"></script>
+    <script src="js/kepsek-sarpras.js"></script>
+    <script src="js/kepsek-sarpras-inventaris.js"></script>
+    <script src="js/kepsek-sarpras-pemeliharaan.js"></script>
+    <script src="js/kepsek-keuangan.js"></script>
+    <script src="js/kepsek-keuangan-rkas.js"></script>
+    <script src="js/kepsek-keuangan-laporan-akses.js"></script>
+    <script src="js/kepsek-persuratan.js"></script>
+    <script src="js/kepsek-persuratan-arsip.js"></script>
+    <script src="js/kepsek-rapat.js"></script>
+    <script src="js/kepsek-rapat-notulen.js"></script>
+    <script src="js/kepsek-rapat-portal.js"></script>
+    <script src="js/kepsek-laporan-dokumentasi.js"></script>
+    <script src="js/kepsek-dokumentasi-galeri.js"></script>
+    <script src="js/kepsek-akun.js"></script>
+    <script src="js/kepsek-akun-lanjutan.js"></script>
+    <script src="js/kepsek-dashboard-sync.js"></script>
+    <script src="js/login-clean-production.js"></script>
+    <script src="js/admin-ui-polish.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <script src="js/cloud-config.js"></script>
+    <script src="js/login-sync-guard.js"></script>
+    <script src="js/delete-sync-guard.js"></script>
+    <script src="js/cloud-sync-db.js"></script>
+    <script src="js/cloud-sync-vault.js"></script>
+    <script src="js/guru-analisis-nilai.js"></script>
+    <script src="js/guru-perangkat-asesmen.js"></script>
+    <script src="js/guru-remedial-rekap.js"></script>
+    <script src="js/guru-pdf-soal.js"></script>
+    <script src="js/guru-ai-soal.js"></script>
+    <script src="js/guru-bank-soal.js"></script>
+    <script src="js/guru-ui-polish.js"></script>
+    <script src="js/guru-analisis-live.js"></script>
+    <script src="js/guru-rekap-tanggal-sync.js"></script>
+    <script src="js/cbt-sync-repair.js"></script>
+    <script src="js/siswa-portal-hub.js"></script>
+    <script src="js/bank-soal-dedup-pool.js"></script>
+    <script src="js/guru-rekap-raport.js"></script>
+    <script src="js/guru-bank-folder.js"></script>
+    <script src="js/ai-save-precision.js"></script>
+    <script src="js/app.js"></script>
+</body>
+</html>
