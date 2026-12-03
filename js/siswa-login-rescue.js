@@ -1,14 +1,14 @@
 /* =========================================================
-   TAHAP 91: SMART STUDENT LOGIN RESCUE, ANTI-SPASI HP,
-   CLEAN SWITCH & KARTU LOGIN QR LEGAL (js/siswa-login-rescue.js)
+   TAHAP 91.1: SMART STUDENT LOGIN RESCUE + AUTO-DETECT ROUTER
+   & PORTAL SISWA ANTI-BOUNCE (js/siswa-login-rescue.js)
    - NON-DESTRUKTIF: BERJALAN HARMONIS DENGAN TAHAP 80 & 85
+   - DETEKSI OTOMATIS KEY SESI & RUTE SISWA ASLI DI js/app.js
+   - AUTO-HYDRATE 1X RELOAD AMAN + FALLBACK PORTAL SISWA TERPADU
    - NORMALISASI INPUT (TRIM SPASI, CASE USERNAME, LEADING ZERO NISN)
    - TOMBOL MATA (👁️) PASSWORD + NONAKTIF AUTOCAPITALIZE USERNAME
-   - PEMINDAI AKUN SISWA LINTAS SUMBER + DEEP FORCE-PULL CLOUD
-   - SESSION SELF-HEALING + PESAN ERROR DIAGNOSTIK SPESIFIK
    - MAGIC LINK & QR AUTO-LOGIN (#/siswa/magic?m=...)
    - CLEAN SWITCH (🔄 GANTI AKUN) + KARTU QR LEGAL PUTIH HEMAT TINTA
-   - DIAGNOSTIK 1-BARIS DI CONSOLE: sl91InspectLogin('username')
+   - DIAGNOSTIK CONSOLE: sl91InspectLogin() & sl91DebugAppRouter()
    ========================================================= */
 
 (function initSiswaLoginRescueTahap91() {
@@ -21,12 +21,17 @@
         'guru_rekap_tanggal', 'guru_rekap_overrides', 'guru_rekap_locks',
         'guru_bank_trash', 'guru_bank_templates', 'gp79_', 'sb-'
     ];
+    const RELOAD_FLAG_KEY = 'sl91_reloaded_once_v1';
 
     const state = {
         rescuing: false,
         magicRunning: false,
         lastClassBarSig: '',
-        lastCloudFlushAt: ''
+        lastCloudFlushAt: '',
+        appMetaLoaded: false,
+        detectedSessionKeys: ['edusmart_session', 'session'],
+        detectedStudentRoute: '/siswa/dashboard',
+        detectedStudentRoutes: []
     };
     window._sl91State = state;
 
@@ -91,22 +96,53 @@
         }
     }
 
+    function isElementVisible(el) {
+        if (!el || !el.isConnected) return false;
+        const rect = el.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+    }
+
+    function isLoginScreenStillVisible() {
+        const appEl = document.getElementById('app');
+        if (!appEl) return true;
+        if (document.getElementById('sl91-fallback-portal')) return false;
+        const pwd = appEl.querySelector('input[type="password"], input[data-sl91-pwd="1"]');
+        if (pwd && isElementVisible(pwd)) return true;
+        const txt = (appEl.textContent || '').trim();
+        return txt.length < 25;
+    }
+
+    function getAllKnownSessionKeys() {
+        return Array.from(new Set([
+            'edusmart_session',
+            'session',
+            'portal_session',
+            'currentUser',
+            ...(state.detectedSessionKeys || [])
+        ])).filter(Boolean);
+    }
+
     function hasActiveSession() {
         try {
             if (typeof window.PortalCloudDB?.isAdminSession === 'function' && window.PortalCloudDB.isAdminSession()) {
                 return true;
             }
-            const raw = localStorage.getItem('edusmart_session') || localStorage.getItem('session');
-            if (!raw) return false;
-            const obj = JSON.parse(raw);
-            return Boolean(obj && typeof obj === 'object' && (obj.role || obj.userId || obj.siswaId || obj.username));
+            for (const k of getAllKnownSessionKeys()) {
+                const raw = localStorage.getItem(k);
+                if (!raw) continue;
+                const obj = JSON.parse(raw);
+                if (obj && typeof obj === 'object' && (obj.role || obj.userId || obj.siswaId || obj.username)) {
+                    return true;
+                }
+            }
+            return false;
         } catch (e) {
             return false;
         }
     }
 
     function getStudentSessionSafe() {
-        for (const k of ['edusmart_session', 'session', 'portal_session']) {
+        for (const k of getAllKnownSessionKeys()) {
             try {
                 const raw = localStorage.getItem(k);
                 if (!raw) continue;
@@ -116,6 +152,70 @@
             } catch (e) {}
         }
         return null;
+    }
+
+    // Pindai js/app.js (read-only) untuk menemukan key sesi & rute siswa asli
+    async function discoverAppSessionAndRoute() {
+        if (state.appMetaLoaded) return;
+        state.appMetaLoaded = true;
+
+        try {
+            const origin = window.location.origin;
+            const scriptEls = Array.from(document.querySelectorAll('script[src]'));
+            const appUrls = scriptEls
+                .map(el => {
+                    try {
+                        const u = new URL(el.getAttribute('src'), window.location.href);
+                        if (u.origin !== origin) return '';
+                        if (/\/js\/(app|auth|login|router)[^/]*\.js$/i.test(u.pathname)) return u.href;
+                        return '';
+                    } catch {
+                        return '';
+                    }
+                })
+                .filter(Boolean);
+
+            const texts = await Promise.all(
+                appUrls.map(u => fetch(u, { cache: 'force-cache' }).then(r => (r.ok ? r.text() : '')).catch(() => ''))
+            );
+
+            const sessKeySet = new Set(['edusmart_session', 'session']);
+            const routeSet = new Set();
+
+            const sessRx = /(?:localStorage|sessionStorage)\.(?:getItem|setItem)\s*\(\s*['"`]([^'"`]{3,60})['"`]/gi;
+            const routeRx = /['"`]#?(\/(?:siswa|student|portal-siswa)(?:\/[a-zA-Z0-9_-]+)*)\/?['"`]/gi;
+
+            texts.forEach(txt => {
+                if (!txt) return;
+                let m;
+                while ((m = sessRx.exec(txt)) !== null) {
+                    const key = String(m[1] || '').trim();
+                    if (/sess|auth|login_user|current_?user|active_?user/i.test(key) && !/theme|cache|route|guard/i.test(key)) {
+                        sessKeySet.add(key);
+                    }
+                }
+                while ((m = routeRx.exec(txt)) !== null) {
+                    const r = String(m[1] || '').replace(/\/+$/, '');
+                    if (!r || r.includes('tes-bank') || r.includes('magic') || r.includes('login')) continue;
+                    routeSet.add(r);
+                }
+            });
+
+            state.detectedSessionKeys = Array.from(sessKeySet);
+            const routes = Array.from(routeSet);
+            state.detectedStudentRoutes = routes;
+
+            if (routes.length > 0) {
+                const preferred =
+                    routes.find(r => /\/dashboard$/i.test(r)) ||
+                    routes.find(r => /^\/(siswa|student|portal-siswa)$/i.test(r)) ||
+                    routes.find(r => /home|beranda|portal/i.test(r)) ||
+                    routes[0];
+                if (preferred) state.detectedStudentRoute = preferred;
+            }
+        } catch (e) {
+            console.warn('[Tahap 91.1 - Deteksi Router]', e);
+        }
     }
 
     async function deepCloudPull(timeoutMs = 5500) {
@@ -181,8 +281,8 @@
     }
 
     function extractClassAndSchoolMeta() {
-        const classMeta = new Map(); // classId -> { id, namaKelas, schoolId, schoolName }
-        const schoolMeta = new Map(); // schoolId -> { id, nama }
+        const classMeta = new Map();
+        const schoolMeta = new Map();
 
         const registerSchool = (sc) => {
             if (!sc || typeof sc !== 'object' || !sc.id) return;
@@ -234,7 +334,6 @@
             }
         } catch (e) {}
 
-        // Lengkapi nama sekolah di classMeta bila baru ditemukan belakangan
         classMeta.forEach(cm => {
             if (cm.schoolId && !cm.schoolName && schoolMeta.has(cm.schoolId)) {
                 cm.schoolName = schoolMeta.get(cm.schoolId).nama;
@@ -246,12 +345,10 @@
 
     function collectAllStudentAccounts() {
         const { classMeta, schoolMeta } = extractClassAndSchoolMeta();
-        const merged = new Map(); // canonicalKey -> normalized student account
+        const merged = new Map();
 
         const ingestRecord = (rawRec, ctx = {}) => {
             if (!rawRec || typeof rawRec !== 'object') return;
-
-            // Jika record berasal dari tabel users umum, pastikan role-nya benar-benar siswa
             const roleStr = String(rawRec.role || rawRec.peran || ctx.assumedRole || '').toLowerCase().trim();
             if (roleStr && !['siswa', 'student'].includes(roleStr)) return;
 
@@ -262,7 +359,6 @@
             const id = String(rawRec.siswaId || rawRec.studentId || rawRec.id || rawRec.userId || '').trim();
             const userId = String(rawRec.userId || rawRec.id || id || '').trim();
 
-            // Abaikan objek yang jelas bukan data siswa
             if (!username && !nisn && !nama) return;
             if (!username && !password && !ctx.fromStudentList) return;
 
@@ -276,7 +372,6 @@
                 ? `id:${id}`
                 : (username ? `u:${username.toLowerCase()}|c:${classId}` : `n:${nama.toLowerCase()}|c:${classId}`);
 
-            // Juga cocokkan dengan record yang sudah masuk lewat username atau nama+kelas
             let targetKey = canonKey;
             if (!merged.has(targetKey)) {
                 for (const [mk, mv] of merged.entries()) {
@@ -313,7 +408,6 @@
             if (Array.isArray(obj)) {
                 obj.forEach(item => {
                     if (!item || typeof item !== 'object') return;
-                    // Apakah item adalah objek kelas yang punya array students/siswa di dalamnya?
                     if (Array.isArray(item.students) || Array.isArray(item.siswa) || Array.isArray(item.daftarSiswa)) {
                         const subCtx = {
                             sourceKey,
@@ -327,7 +421,6 @@
                         (item.students || item.siswa || item.daftarSiswa || []).forEach(sw => ingestRecord(sw, subCtx));
                         return;
                     }
-                    // Apakah item adalah objek sekolah yang punya classes?
                     if (Array.isArray(item.classes) || Array.isArray(item.kelas)) {
                         walkPossibleStudentContainer(item.classes || item.kelas, sourceKey, {
                             schoolId: String(item.id || ''),
@@ -348,7 +441,6 @@
                 if (Array.isArray(obj.classes)) walkPossibleStudentContainer(obj.classes, `${sourceKey}.classes`, {});
                 if (Array.isArray(obj.schools)) walkPossibleStudentContainer(obj.schools, `${sourceKey}.schools`, {});
 
-                // Peta berbasis classId: { [classId]: [ { id, nama, username, password } ] }
                 Object.entries(obj).forEach(([k, v]) => {
                     if (!Array.isArray(v) || v.length === 0) return;
                     if (['users', 'students', 'siswa', 'studentAccounts', 'classes', 'schools'].includes(k)) return;
@@ -369,7 +461,6 @@
             }
         };
 
-        // 1. Pindai seluruh key localStorage yang relevan
         try {
             for (let i = 0; i < localStorage.length; i++) {
                 const k = localStorage.key(i) || '';
@@ -384,7 +475,6 @@
             }
         } catch (e) {}
 
-        // 2. Lengkapi dari GuruAsesmenCore.getStudentsForClass bila tersedia
         const c = core();
         if (c && typeof c.getStudentsForClass === 'function') {
             classMeta.forEach((cm, cid) => {
@@ -409,7 +499,7 @@
     }
 
     // =========================================================
-    // 3. SMART CREDENTIAL MATCHER & SESSION SELF-HEALING
+    // 3. SMART CREDENTIAL MATCHER, SESSION WRITER & PORTAL FALLBACK
     // =========================================================
     function matchUsernameLoose(inputLow, inputNoZero, candidateRaw) {
         const c = String(candidateRaw || '').trim().toLowerCase();
@@ -423,7 +513,6 @@
         const s = String(storedRaw ?? '').trim();
         if (!s || !inputTrim) return false;
         if (s === inputTrim) return true;
-        // Toleransi leading zero khusus untuk PIN / NISN full angka (misal 0123456 vs 123456)
         if (/^\d{4,}$/.test(inputTrim) && /^\d{4,}$/.test(s)) {
             if (inputTrim.replace(/^0+/, '') === s.replace(/^0+/, '')) return true;
         }
@@ -444,24 +533,86 @@
             matchUsernameLoose(uLow, uNoZero, acc.nis)
         );
 
-        if (candidates.length === 0) {
-            return { status: 'not_found', account: null, candidates: [] };
-        }
+        if (candidates.length === 0) return { status: 'not_found', account: null, candidates: [] };
 
-        // Prioritaskan kandidat pada classId yang cocok jika ada beberapa
         const ordered = preferClassId
             ? [...candidates].sort((a, b) => Number(b.classId === preferClassId) - Number(a.classId === preferClassId))
             : candidates;
 
         const passHit = ordered.find(acc => matchPasswordSmart(pTrim, acc.password));
-        if (passHit) {
-            return { status: 'ok', account: passHit, candidates: ordered };
-        }
+        if (passHit) return { status: 'ok', account: passHit, candidates: ordered };
 
         return { status: 'wrong_password', account: ordered[0], candidates: ordered };
     }
 
-    function createHealedStudentSession(acc) {
+    // Portal Siswa Terpadu Mandiri (Anti-Bounce) bila router app.js menolak sesi
+    function renderFallbackStudentPortal(stu) {
+        const appEl = document.getElementById('app');
+        if (!appEl || !stu) return;
+
+        appEl.innerHTML = `
+            <div id="sl91-fallback-portal" class="ks-setor-shell">
+                <header class="ks-setor-topbar no-print">
+                    <div class="ks-setor-topbar-inner" style="max-width:1120px;">
+                        <div class="ks-setor-brand">
+                            <span class="ks-brand-badge" style="background:linear-gradient(135deg,#2563eb,#4f46e5);">🎓</span>
+                            <div>
+                                <strong>Portal Belajar Siswa</strong>
+                                <span>${esc(stu.nama || 'Siswa')}${stu.className ? ` • ${esc(stu.className)}` : ''}${stu.schoolName ? ` • ${esc(stu.schoolName)}` : ''}</span>
+                            </div>
+                        </div>
+                        <div style="display:flex; gap:7px; flex-wrap:wrap; align-items:center;">
+                            <button type="button" class="btn-sm btn-soft-primary" onclick="window.sph85RefreshNow && window.sph85RefreshNow()">
+                                ↻ Cek Tes & Nilai Baru
+                            </button>
+                            <button type="button" class="ks-btn-outline" onclick="window.sl91CleanSwitchStudent()">
+                                🔄 Ganti Akun / Keluar
+                            </button>
+                        </div>
+                    </div>
+                </header>
+                <main class="ks-setor-wrap" style="max-width:1120px; padding-top:10px;">
+                    <div id="sl91-fallback-mount-note" style="font-size:0.78rem; color:#64748b; margin-bottom:6px;">
+                        Selamat belajar, <strong>${esc(stu.nama || 'Siswa')}</strong>! Pilih tes aktif atau pantau detail nilai Anda di panel bawah.
+                    </div>
+                </main>
+            </div>
+        `;
+
+        // Paksa Tahap 85 (Portal Siswa Live Hub) langsung mengisi panel Tes Aktif, Riwayat & Detail Nilai
+        if (window._sph85State) {
+            window._sph85State.lastPanelSig = '';
+            window._sph85State.lastBarSig = '';
+        }
+        if (typeof window.bk78InjectStudentActiveTestsWidget === 'function') {
+            window.bk78InjectStudentActiveTestsWidget();
+        }
+        setTimeout(() => {
+            if (typeof window.sph85RefreshNow === 'function' && (!window._sph85State?.lastPullAt)) {
+                window.sph85RefreshNow();
+            }
+        }, 180);
+    }
+
+    function writeSessionEverywhere(healed) {
+        const json = JSON.stringify(healed);
+        // 1. Tulis ke semua key sesi standar & key hasil deteksi js/app.js
+        getAllKnownSessionKeys().forEach(k => {
+            try { localStorage.setItem(k, json); } catch (e) {}
+        });
+        // 2. Panggil API sesi bawaan EduDB / global bila tersedia
+        try {
+            if (typeof EduDB !== 'undefined') {
+                if (typeof EduDB.setSession === 'function') EduDB.setSession(healed);
+                else if (typeof EduDB.saveSession === 'function') EduDB.saveSession(healed);
+            }
+            if (typeof window.setSession === 'function') window.setSession(healed);
+            if (typeof window.saveSession === 'function') window.saveSession(healed);
+        } catch (e) {}
+    }
+
+    async function createHealedStudentSession(acc) {
+        await discoverAppSessionAndRoute();
         const nowIso = new Date().toISOString();
         const healed = {
             role: 'siswa',
@@ -484,29 +635,43 @@
             loginAt: nowIso
         };
 
-        try {
-            localStorage.removeItem('edusmart_session');
-            localStorage.removeItem('session');
-            localStorage.setItem('edusmart_session', JSON.stringify(healed));
-            localStorage.setItem('session', JSON.stringify(healed));
-        } catch (e) {}
+        writeSessionEverywhere(healed);
 
-        // Arahkan mulus ke Dashboard Siswa
-        const targetRoute = '/siswa/dashboard';
+        const targetRoute = state.detectedStudentRoute || '/siswa/dashboard';
         if (typeof window.navigateTo === 'function') {
-            window.navigateTo(targetRoute);
+            try { window.navigateTo(targetRoute); } catch (e) { window.location.hash = '#' + targetRoute; }
         } else {
             window.location.hash = '#' + targetRoute;
         }
-        setTimeout(() => {
-            if (typeof window.handleRouteChange === 'function') {
-                try { window.handleRouteChange(); } catch (e) {}
-            }
+        if (typeof window.handleRouteChange === 'function') {
+            try { window.handleRouteChange(); } catch (e) {}
+        }
+
+        // Tunggu sebentar lalu cek apakah dashboard asli sudah benar-benar tampil
+        await sleep(360);
+        if (!isLoginScreenStillVisible()) {
+            try { sessionStorage.removeItem(RELOAD_FLAG_KEY); } catch (e) {}
             if (typeof window.bk78InjectStudentActiveTestsWidget === 'function') {
                 try { window.bk78InjectStudentActiveTestsWidget(); } catch (e) {}
             }
-        }, 120);
+            return healed;
+        }
 
+        // Masih di layar Login: coba 1x reload bersih agar js/app.js membaca sesi dari awal
+        let alreadyReloaded = false;
+        try { alreadyReloaded = sessionStorage.getItem(RELOAD_FLAG_KEY) === '1'; } catch (e) {}
+
+        if (!alreadyReloaded) {
+            try { sessionStorage.setItem(RELOAD_FLAG_KEY, '1'); } catch (e) {}
+            window.location.hash = '#' + targetRoute;
+            window.location.reload();
+            return healed;
+        }
+
+        // Jika sesudah 1x reload masih ditolak router app.js -> langsung buka Portal Siswa Terpadu Mandiri!
+        try { sessionStorage.removeItem(RELOAD_FLAG_KEY); } catch (e) {}
+        window.location.hash = '#' + targetRoute;
+        renderFallbackStudentPortal(healed);
         return healed;
     }
 
@@ -517,12 +682,8 @@
         const path = getHashPath().toLowerCase();
         if (path.includes('siswa') || path.includes('student')) return true;
         if (path.includes('admin') || path.includes('kepsek')) return false;
-
         const scopeText = ((formEl?.closest('section, .card, .login-card, #app')?.textContent) || '').toLowerCase();
-        if (scopeText.includes('login siswa') || scopeText.includes('portal siswa') || scopeText.includes('masuk siswa')) {
-            return true;
-        }
-        // Cek tab aktif yang bertuliskan Siswa
+        if (scopeText.includes('login siswa') || scopeText.includes('portal siswa') || scopeText.includes('masuk siswa')) return true;
         const activeTab = document.querySelector('#app .active, #app [aria-selected="true"]');
         if (activeTab && /siswa|student/i.test(activeTab.textContent || '')) return true;
         return false;
@@ -559,39 +720,35 @@
         state.rescuing = true;
 
         try {
-            // 1. Tunggu Tahap 80 (login-sync-guard) & validasi bawaan app.js tuntas terlebih dahulu
             const startWait = Date.now();
             while (window._lg80State?.busy && (Date.now() - startWait) < 9500) {
                 await sleep(90);
             }
             await sleep(280);
 
-            // Jika login bawaan sudah berhasil masuk -> selesai!
-            if (hasActiveSession()) return;
+            // Jika sesi sudah aktif DAN layar login sudah benar-benar hilang -> selesai!
+            if (hasActiveSession() && !isLoginScreenStillVisible()) return;
             if (strictNonStudent) return;
 
-            // 2. Pindai seluruh akun siswa lokal terlebih dahulu
             let accounts = collectAllStudentAccounts();
             let result = matchStudentCredentials(rawUser, rawPass, accounts);
 
-            // 3. Jika belum cocok (not_found atau wrong_password karena guru baru reset password) -> Deep Force-Pull 1x
             if (result.status !== 'ok') {
                 await deepCloudPull(5500);
                 accounts = collectAllStudentAccounts();
                 result = matchStudentCredentials(rawUser, rawPass, accounts);
             }
 
-            if (hasActiveSession()) return;
+            if (hasActiveSession() && !isLoginScreenStillVisible()) return;
 
             if (result.status === 'ok' && result.account) {
-                createHealedStudentSession(result.account);
                 if (typeof window.showToast === 'function') {
-                    window.showToast(`✅ Selamat datang, ${result.account.nama}!`, 'success');
+                    window.showToast(`✅ Selamat datang, ${result.account.nama}! Membuka Portal Siswa...`, 'success');
                 }
+                await createHealedStudentSession(result.account);
                 return;
             }
 
-            // 4. Tampilkan pesan error diagnostik yang jelas khusus konteks login siswa
             if (result.status === 'wrong_password') {
                 if (typeof window.showToast === 'function') {
                     window.showToast(`🔑 Username "${rawUser}" ditemukan, tetapi password belum cocok. Klik ikon 👁️ untuk cek huruf besar/kecil.`, 'warning');
@@ -602,15 +759,14 @@
                 }
             }
         } catch (err) {
-            console.error('[Tahap 91 - Login Rescue]', err);
+            console.error('[Tahap 91.1 - Login Rescue]', err);
         } finally {
             state.rescuing = false;
         }
     }
 
-    // Tangkap submit & klik tombol Masuk (hanya trim & pasang watcher, TANPA memblokir Tahap 80/app.js)
     document.addEventListener('submit', (event) => {
-        if (hasActiveSession()) return;
+        if (hasActiveSession() && !isLoginScreenStillVisible()) return;
         const formEl = event.target;
         if (!formEl || !formEl.querySelector('input[type="password"], input[data-sl91-pwd="1"]')) return;
         const { userVal, passVal } = sanitizeLoginInputs(formEl);
@@ -619,7 +775,7 @@
     }, true);
 
     document.addEventListener('click', (event) => {
-        if (hasActiveSession()) return;
+        if (hasActiveSession() && !isLoginScreenStillVisible()) return;
         const btn = event.target?.closest?.('button[type="button"]');
         if (!btn || btn.classList.contains('sl91-eye-btn')) return;
         if (!/^(masuk|login|sign\s*in)/i.test((btn.textContent || '').trim())) return;
@@ -675,10 +831,10 @@
             }
 
             if (res.status === 'ok' && res.account) {
-                createHealedStudentSession(res.account);
                 if (typeof window.showToast === 'function') {
                     window.showToast(`✅ Berhasil masuk sebagai ${res.account.nama}!`, 'success');
                 }
+                await createHealedStudentSession(res.account);
             } else {
                 const msgEl = document.getElementById('sl91-magic-msg');
                 if (msgEl) {
@@ -711,11 +867,9 @@
     // 6. UI LOGIN: TOMBOL MATA (👁️), ANTI-SPASI & CLEAN SWITCH
     // =========================================================
     function enhanceLoginFormUI() {
-        if (hasActiveSession()) return;
         const appEl = document.getElementById('app');
         if (!appEl) return;
 
-        // 1. Pasang tombol mata 👁️ pada input password yang belum ditingkatkan
         appEl.querySelectorAll('input[type="password"]').forEach(pwd => {
             if (pwd.dataset.sl91Enhanced === '1') return;
             pwd.dataset.sl91Enhanced = '1';
@@ -747,7 +901,6 @@
             };
             wrap.appendChild(eye);
 
-            // Perbaiki juga input username di form yang sama agar kebal auto-space & auto-capitalize HP
             const form = pwd.closest('form, .login-card, .card, section') || parent.parentElement;
             const uInp = form?.querySelector('input[type="text"], input[type="email"], input:not([type])');
             if (uInp && uInp.dataset.sl91UserEnhanced !== '1') {
@@ -769,7 +922,6 @@
         });
     }
 
-    // Sisipkan tombol "🔄 Ganti Akun" di pita atas Portal Siswa (Tahap 85) untuk perangkat dipakai bergantian
     function injectStudentCleanSwitchButton() {
         const stu = getStudentSessionSafe();
         if (!stu) return;
@@ -789,9 +941,11 @@
     window.sl91CleanSwitchStudent = function () {
         if (!confirm('Keluar dari akun siswa saat ini untuk berganti ke akun siswa lain?')) return;
         try {
-            localStorage.removeItem('edusmart_session');
-            localStorage.removeItem('session');
-            localStorage.removeItem('portal_session');
+            getAllKnownSessionKeys().forEach(k => localStorage.removeItem(k));
+            sessionStorage.removeItem(RELOAD_FLAG_KEY);
+            if (typeof EduDB !== 'undefined' && typeof EduDB.clearSession === 'function') {
+                EduDB.clearSession();
+            }
         } catch (e) {}
         if (typeof window.showToast === 'function') {
             window.showToast('🔄 Sesi dibersihkan. Silakan masuk dengan akun siswa berikutnya.', 'info');
@@ -799,6 +953,20 @@
         window.location.hash = '#/';
         setTimeout(() => window.location.reload(), 120);
     };
+
+    // Penjaga Anti-Bounce: jika ada sesi siswa aktif tetapi app.js melempar balik ke form Login -> buka Portal Siswa Mandiri
+    function enforceStudentPortalIfBounced() {
+        const path = getHashPath().toLowerCase();
+        if (path.startsWith('/siswa/tes-bank') || path === '/siswa/magic') return;
+        if (path.startsWith('/guru') || path.startsWith('/admin') || path.startsWith('/kepsek')) return;
+
+        const stu = getStudentSessionSafe();
+        if (!stu || stu.healedBy !== 'sl91') return;
+
+        if (isLoginScreenStillVisible()) {
+            renderFallbackStudentPortal(stu);
+        }
+    }
 
     // =========================================================
     // 7. PANEL DATA KELAS GURU: INDIKATOR CLOUD + KARTU QR LEGAL
@@ -837,7 +1005,6 @@
             };
         });
 
-        // Jika ada akun di allAccs untuk kelas ini yang belum ada di roster, ikutkan juga
         const seenIds = new Set(rows.map(r => String(r.id)));
         allAccs
             .filter(a => a.classId === activeClass.id && a.username && !seenIds.has(String(a.id)))
@@ -1022,7 +1189,6 @@
         const readyRows = (info?.rows || []).filter(r => r.username && r.password);
         if (readyRows.length === 0) return;
 
-        // Lakukan flush Cloud sekalian agar kartu yang dicetak pasti langsung aktif di server
         instantCloudFlush(3500);
 
         const cardsHtml = readyRows.map((r, idx) => {
@@ -1109,7 +1275,6 @@
         }
     };
 
-    // Auto-flush Cloud otomatis saat guru menekan simpan / generate akun di Data Kelas
     document.addEventListener('click', (event) => {
         if (!isTeacherDataKelasRoute()) return;
         const btn = event.target?.closest?.('button');
@@ -1128,10 +1293,9 @@
     // =========================================================
     // 8. DIAGNOSTIK CONSOLE & HOOK ROUTER
     // =========================================================
-    // Ketik di Console (F12): sl91InspectLogin('username_siswa')
     window.sl91InspectLogin = function (testUsername = '') {
         const accs = collectAllStudentAccounts();
-        console.log('=== DIAGNOSTIK TAHAP 91 (STUDENT LOGIN RESCUE) ===');
+        console.log('=== DIAGNOSTIK TAHAP 91.1 (STUDENT LOGIN RESCUE) ===');
         console.log(`Total akun siswa terdeteksi lintas sumber: ${accs.length}`);
         if (testUsername) {
             const uLow = String(testUsername).trim().toLowerCase();
@@ -1144,9 +1308,7 @@
                 nama: h.nama,
                 username: h.username,
                 punyaPassword: Boolean(h.password),
-                panjangPassword: h.password.length,
-                classId: h.classId || '(kosong)',
-                className: h.className || '(kosong)',
+                className: h.className || h.classId,
                 sumber: h.sources.join(', ')
             })));
             return hits;
@@ -1159,6 +1321,21 @@
             sumber: a.sources.join(', ')
         })));
         return accs;
+    };
+
+    // Diagnostik Router & Key Sesi di Console (F12): ketik sl91DebugAppRouter()
+    window.sl91DebugAppRouter = async function () {
+        await discoverAppSessionAndRoute();
+        const info = {
+            hashSekarang: window.location.hash,
+            ruteSiswaDipakai: state.detectedStudentRoute,
+            semuaRuteSiswaDiApp: state.detectedStudentRoutes.join(', ') || '(tidak ditemukan)',
+            keySesiTerdeteksi: state.detectedSessionKeys.join(', '),
+            adaSesiSiswaAktif: Boolean(getStudentSessionSafe()),
+            layarLoginMasihTampil: isLoginScreenStillVisible()
+        };
+        console.table([info]);
+        return info;
     };
 
     function tickUI() {
@@ -1179,10 +1356,15 @@
             return;
         }
         state.lastClassBarSig = '';
-        setTimeout(tickUI, 150);
+        setTimeout(() => {
+            tickUI();
+            enforceStudentPortalIfBounced();
+        }, 260);
     }, true);
 
     window.addEventListener('DOMContentLoaded', () => {
+        discoverAppSessionAndRoute();
+
         if (typeof window.handleRouteChange === 'function' && !window.handleRouteChange._isSl91Wrapped) {
             const origRoute = window.handleRouteChange;
             window.handleRouteChange = function (...args) {
@@ -1190,7 +1372,10 @@
                     return handleMagicLoginRoute();
                 }
                 const res = origRoute.apply(this, args);
-                setTimeout(tickUI, 150);
+                setTimeout(() => {
+                    tickUI();
+                    enforceStudentPortalIfBounced();
+                }, 260);
                 return res;
             };
             window.handleRouteChange._isSl91Wrapped = true;
@@ -1202,7 +1387,15 @@
         });
         obs.observe(document.body, { childList: true, subtree: true });
 
-        setTimeout(tickUI, 260);
-        setTimeout(tickUI, 700);
+        setTimeout(() => {
+            tickUI();
+            // Jika baru saja reload 1x dari createHealedStudentSession, langsung evaluasi anti-bounce
+            let wasReloaded = false;
+            try { wasReloaded = sessionStorage.getItem(RELOAD_FLAG_KEY) === '1'; } catch (e) {}
+            if (wasReloaded) {
+                try { sessionStorage.removeItem(RELOAD_FLAG_KEY); } catch (e) {}
+            }
+            enforceStudentPortalIfBounced();
+        }, 550);
     });
 })();
