@@ -2266,3 +2266,201 @@
         return res;
     };
 })();
+
+
+/* =========================================================
+   TAHAP 92.7: AUTO-RESOLVER KONFIGURASI SUPABASE (3 LAPIS)
+   (Tempel di baris paling bawah js/supabase-siswa-direct.js)
+   ========================================================= */
+(function initSupabaseConfigAutoResolverTahap92_7() {
+    if (window._sb927Initialized) return;
+    window._sb927Initialized = true;
+
+    let resolvePromise = null;
+    let detectedSource = '';
+
+    function extractPairFromObject(obj) {
+        if (!obj || typeof obj !== 'object') return null;
+        const url = String(
+            obj.supabaseUrl || obj.url || obj.SUPABASE_URL || obj.restUrl || obj.projectUrl || ''
+        ).trim().replace(/\/rest\/v1\/?$/i, '').replace(/\/+$/, '');
+        const key = String(
+            obj.supabaseKey || obj.anonKey || obj.supabaseAnonKey || obj.SUPABASE_ANON_KEY || obj.key || obj.apiKey || obj.headers?.apikey || ''
+        ).trim();
+        if (url && /^https?:\/\//i.test(url) && key && key.length >= 16) {
+            return { url, key };
+        }
+        return null;
+    }
+
+    function commitResolvedConfig(url, key, sourceLabel) {
+        const cleanUrl = String(url || '').trim().replace(/\/rest\/v1\/?$/i, '').replace(/\/+$/, '');
+        const cleanKey = String(key || '').trim();
+        if (!cleanUrl || !cleanKey) return null;
+
+        window.PORTAL_CLOUD_CONFIG = {
+            ...(window.PORTAL_CLOUD_CONFIG || {}),
+            url: cleanUrl,
+            anonKey: cleanKey,
+            supabaseUrl: cleanUrl,
+            supabaseAnonKey: cleanKey
+        };
+        detectedSource = sourceLabel;
+        return { url: cleanUrl, key: cleanKey, source: sourceLabel };
+    }
+
+    // Lapis 1 & 2 (Sinkron): Cek variabel global/const & instansi klien Supabase di memori
+    function detectSyncFromMemory() {
+        // A. Cek variabel const / let global (yang tidak menempel di window)
+        const lexicalChecks = [
+            () => (typeof PORTAL_CLOUD_CONFIG !== 'undefined' ? PORTAL_CLOUD_CONFIG : null),
+            () => (typeof CLOUD_CONFIG !== 'undefined' ? CLOUD_CONFIG : null),
+            () => (typeof SUPABASE_CONFIG !== 'undefined' ? SUPABASE_CONFIG : null),
+            () => (typeof EDU_CLOUD_CONFIG !== 'undefined' ? EDU_CLOUD_CONFIG : null),
+            () => (typeof EDUSMART_CLOUD_CONFIG !== 'undefined' ? EDUSMART_CLOUD_CONFIG : null),
+            () => (typeof cloudConfig !== 'undefined' ? cloudConfig : null),
+            () => (typeof supabaseConfig !== 'undefined' ? supabaseConfig : null)
+        ];
+        for (const getter of lexicalChecks) {
+            try {
+                const hit = extractPairFromObject(getter());
+                if (hit) return commitResolvedConfig(hit.url, hit.key, 'lexical_config');
+            } catch (e) {}
+        }
+
+        // B. Cek pasangan string const global (SUPABASE_URL + SUPABASE_ANON_KEY)
+        try {
+            const u =
+                (typeof SUPABASE_URL !== 'undefined' && SUPABASE_URL) ||
+                (typeof SB_URL !== 'undefined' && SB_URL) ||
+                (typeof CLOUD_URL !== 'undefined' && CLOUD_URL) || '';
+            const k =
+                (typeof SUPABASE_ANON_KEY !== 'undefined' && SUPABASE_ANON_KEY) ||
+                (typeof SUPABASE_KEY !== 'undefined' && SUPABASE_KEY) ||
+                (typeof SB_ANON_KEY !== 'undefined' && SB_ANON_KEY) ||
+                (typeof SB_KEY !== 'undefined' && SB_KEY) || '';
+            if (u && k) return commitResolvedConfig(u, k, 'lexical_strings');
+        } catch (e) {}
+
+        // C. Cek properti window & instansi klien Supabase v2 (PortalCloudDB, EduCloudSync, sbClient, dll.)
+        const hostNames = [
+            'PORTAL_CLOUD_CONFIG', 'CLOUD_CONFIG', 'SUPABASE_CONFIG', 'EDU_CLOUD_CONFIG',
+            'EDUSMART_CLOUD_CONFIG', 'PortalCloudDB', 'EduCloudSync', 'CloudSync',
+            'supabaseClient', 'sbClient', 'sb', '_supabase'
+        ];
+        for (const name of hostNames) {
+            try {
+                const host = window[name];
+                if (!host || typeof host !== 'object') continue;
+                const direct = extractPairFromObject(host);
+                if (direct) return commitResolvedConfig(direct.url, direct.key, `window.${name}`);
+
+                // Cek 1 tingkat di dalam host (misal PortalCloudDB.client atau PortalCloudDB.config)
+                for (const subKey of ['client', 'supabase', 'sb', 'db', 'config', 'cfg', '_client']) {
+                    const sub = host[subKey];
+                    const subHit = extractPairFromObject(sub);
+                    if (subHit) return commitResolvedConfig(subHit.url, subHit.key, `window.${name}.${subKey}`);
+                }
+            } catch (e) {}
+        }
+
+        return null;
+    }
+
+    // Lapis 3 (Asinkron): Baca langsung js/cloud-config.js & js/cloud-sync-db.js pada domain yang sama
+    async function detectFromCloudScripts() {
+        try {
+            const origin = window.location.origin;
+            const scriptEls = Array.from(document.querySelectorAll('script[src]'));
+            const candidateUrls = scriptEls
+                .map(el => {
+                    try {
+                        const u = new URL(el.getAttribute('src'), window.location.href);
+                        if (u.origin !== origin) return '';
+                        if (/(cloud-config|cloud-sync|supabase-config|config)/i.test(u.pathname)) return u.href;
+                        return '';
+                    } catch {
+                        return '';
+                    }
+                })
+                .filter(Boolean);
+
+            // Pastikan js/cloud-config.js selalu masuk daftar
+            try {
+                const defUrl = new URL('js/cloud-config.js', window.location.href).href;
+                if (!candidateUrls.includes(defUrl)) candidateUrls.unshift(defUrl);
+            } catch (e) {}
+
+            let foundUrl = '';
+            let foundKey = '';
+            let srcName = '';
+
+            for (const scriptUrl of candidateUrls) {
+                try {
+                    const resp = await fetch(scriptUrl, { cache: 'force-cache' });
+                    if (!resp.ok) continue;
+                    const code = await resp.text();
+                    if (!code) continue;
+
+                    if (!foundUrl) {
+                        const mUrl = code.match(/https:\/\/[a-z0-9-]{4,}\.supabase\.co/i);
+                        if (mUrl) {
+                            foundUrl = mUrl[0];
+                            srcName = scriptUrl.split('/').pop();
+                        }
+                    }
+                    if (!foundKey) {
+                        // Dukung format baru (sb_publishable_...) maupun JWT anon key (eyJ...)
+                        const mPub = code.match(/sb_publishable_[A-Za-z0-9_-]{16,}/);
+                        const mJwt = code.match(/eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}/);
+                        if (mPub) foundKey = mPub[0];
+                        else if (mJwt) foundKey = mJwt[0];
+                    }
+                    if (foundUrl && foundKey) {
+                        return commitResolvedConfig(foundUrl, foundKey, `script:${srcName || 'cloud-config.js'}`);
+                    }
+                } catch (e) {}
+            }
+        } catch (e) {}
+        return null;
+    }
+
+    window.sb92EnsureSupabaseConfig = async function () {
+        const syncHit = detectSyncFromMemory();
+        if (syncHit) return syncHit;
+        if (!resolvePromise) {
+            resolvePromise = detectFromCloudScripts().finally(() => {
+                resolvePromise = null;
+            });
+        }
+        return resolvePromise;
+    };
+
+    // Jalankan segera saat file dimuat agar Login Siswa & CBT langsung punya konfigurasi
+    window.sb92EnsureSupabaseConfig();
+
+    // Bungkus tombol Migrasi (Tahap 92.6) agar menunggu konfigurasi terbaca dulu sebelum mengirim
+    if (typeof window.sb92MigrateAccountsNow === 'function' && !window.sb92MigrateAccountsNow._is927Wrapped) {
+        const origMigrate = window.sb92MigrateAccountsNow;
+        window.sb92MigrateAccountsNow = async function () {
+            await window.sb92EnsureSupabaseConfig();
+            return origMigrate.apply(this, arguments);
+        };
+        window.sb92MigrateAccountsNow._is927Wrapped = true;
+    }
+
+    // Diagnostik aman di Console (F12): ketik sb92CheckConfig()
+    window.sb92CheckConfig = async function () {
+        const hit = await window.sb92EnsureSupabaseConfig();
+        const cfg = window.PORTAL_CLOUD_CONFIG || {};
+        const keyStr = String(cfg.anonKey || '');
+        const info = {
+            terbaca: Boolean(cfg.url && keyStr),
+            sumberDeteksi: detectedSource || (hit ? hit.source : 'tidak ditemukan'),
+            supabaseUrl: cfg.url || '(kosong)',
+            anonKeyPreview: keyStr ? `${keyStr.slice(0, 14)}...(${keyStr.length} kar)` : '(kosong)'
+        };
+        console.table([info]);
+        return info;
+    };
+})();
