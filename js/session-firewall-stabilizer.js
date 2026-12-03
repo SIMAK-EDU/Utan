@@ -1,22 +1,22 @@
 /* =========================================================
-   TAHAP 94: SESSION FIREWALL (ANTI-BENTURAN AKUN) &
-   ANTI-JITTER RENDER STABILIZER (js/session-firewall-stabilizer.js)
-   - HARUS DIMUAT SEBELUM js/cloud-sync-db.js DI index.html!
-   - NETWORK FETCH FIREWALL: BLOKIR KEY SESI PADA PUSH & PULL SUPABASE
-   - ISOLASI SESI PER-TAB (sessionStorage) + GERBANG NIAT PENGGUNA
-   - ANTI-JITTER: SCROLLBAR GUTTER, MIN-HEIGHT & SCROLL LOCK
-   - INTERACTION FREEZE: TAHAN RE-RENDER SAAT GURU MENGETIK / BUKA MODAL
-   - DATA-DIFF FILTER: ABAIKAN REFRESH LATAR BELAKANG JIKA DATA SAMA
+   TAHAP 94.1: SESSION FIREWALL VIRTUALIZED (ANTI-TERTUKAR AKUN)
+   & ANTI-JITTER RENDER STABILIZER (js/session-firewall-stabilizer.js)
+   - HARUS DIMUAT SEBELUM js/login-sync-guard.js & js/cloud-sync-db.js!
+   - VIRTUALISASI KEY SESI KE sessionStorage (0% DI localStorage FISIK)
+   - FIX DETEKSI OBJEK URL (@supabase/supabase-js@2) PADA FETCH FIREWALL
+   - STRICT IDENTITY LOCK: TOLAK PENIMPAAN AKUN BERBEDA TANPA KLIK LOGOUT
+   - ANTI-JITTER: SCROLLBAR GUTTER, MIN-HEIGHT, SCROLL LOCK & FREEZE
    - DIAGNOSTIK 1-BARIS DI CONSOLE: sf94Inspect()
    ========================================================= */
 
-(function initSessionFirewallAndStabilizerTahap94() {
+(function initSessionFirewallAndStabilizerTahap94_1() {
     if (window._sf94Initialized) return;
     window._sf94Initialized = true;
 
-    const TAB_SESS_PREFIX = 'sf94_tab_sess::';
-    const LEGACY_LEAKED_KEY = 'edusmart_siswa_direct_v1';
-    const DIRECT_SISWA_KEY  = 'simak_local_siswa_sess_v2';
+    const TAB_SESS_PREFIX    = 'sf94_tab_sess::';
+    const STAFF_PERSIST_KEY  = 'simak_staff_persist_v2'; // Hanya untuk Staff (non-edusmart_, tidak ikut Cloud)
+    const LEGACY_LEAKED_KEY  = 'edusmart_siswa_direct_v1';
+    const DIRECT_SISWA_KEY   = 'simak_local_siswa_sess_v2';
 
     const EXPLICIT_SESSION_KEYS = new Set([
         'edusmart_session',
@@ -24,20 +24,29 @@
         'portal_session',
         'currentuser',
         'edusmart_current_user',
+        'edusmart_user',
+        'edusmart_auth',
+        'edusmart_login',
+        'active_user',
+        'logged_in_user',
         'edusmart_siswa_direct_v1',
         'simak_local_siswa_sess_v2',
+        'simak_staff_persist_v2',
         'admin_session',
         'edusmart_admin_session',
         'guru_session',
         'siswa_session',
         'kepsek_session',
         'auth_session',
-        'active_session',
-        'logged_in_user'
+        'active_session'
     ]);
 
     const state = {
-        authIntentUntil: 0,
+        loginFormIntentUntil: 0,
+        switchAccountUntil: 0,
+        lockedIdentityKey: '',
+        lockedRole: '',
+        lockedDisplayName: '',
         lastUserClickAt: 0,
         lastHashChangeAt: 0,
         blockedPushCount: 0,
@@ -53,21 +62,26 @@
     };
     window._sf94State = state;
 
-    // Simpan referensi native sebelum dibungkus
     const nativeGetItem    = Storage.prototype.getItem;
     const nativeSetItem    = Storage.prototype.setItem;
     const nativeRemoveItem = Storage.prototype.removeItem;
     const nativeFetch      = typeof window.fetch === 'function' ? window.fetch.bind(window) : null;
 
     // =========================================================
-    // 1. DETEKTOR KEY SESI & PENANDA NIAT PENGGUNA (AUTH INTENT)
+    // 1. DETEKTOR KEY SESI, IDENTITAS & GERBANG NIAT PENGGUNA
     // =========================================================
     function isSessionStorageKey(key) {
         const low = String(key || '').trim().toLowerCase();
         if (!low) return false;
         if (low.startsWith('sb-') || low.startsWith(TAB_SESS_PREFIX.toLowerCase())) return false;
+        // Jangan pernah sentuh daftar akun jamak (users / students / siswa)
+        if (['users', 'edusmart_users', 'students', 'edusmart_students', 'siswa', 'edusmart_siswa'].includes(low)) {
+            return false;
+        }
         if (EXPLICIT_SESSION_KEYS.has(low)) return true;
-        if (low.endsWith('_session') || low.startsWith('session_') || low.includes('siswa_direct')) return true;
+        if (low.endsWith('_session') || low.startsWith('session_') || low.includes('siswa_direct') || low.includes('local_siswa_sess')) {
+            return true;
+        }
         return false;
     }
 
@@ -81,16 +95,6 @@
         return s === 'siswa' || s === 'student';
     }
 
-    function markAuthIntent(ms = 15000) {
-        state.authIntentUntil = Math.max(state.authIntentUntil, Date.now() + ms);
-    }
-
-    function isAuthIntentActive() {
-        const p = getHashPath().toLowerCase();
-        if (p === '/siswa/magic') return true;
-        return Date.now() <= state.authIntentUntil;
-    }
-
     function getHashPath() {
         return (String(window.location.hash || '').replace(/^#/, '').split('?')[0] || '/').trim();
     }
@@ -100,43 +104,88 @@
         return p.startsWith('/guru') || p.startsWith('/admin') || p.startsWith('/kepsek');
     }
 
+    function extractIdentityFromObj(obj) {
+        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+        const role = String(obj.role || obj.peran || '').toLowerCase().trim();
+        const uid = String(obj.username || obj.siswaId || obj.studentId || obj.userId || obj.id || obj.nama || obj.name || '').trim().toLowerCase();
+        if (!role && !uid) return null;
+        return {
+            key: `${role || 'user'}::${uid}`,
+            role,
+            name: String(obj.nama || obj.name || obj.username || uid)
+        };
+    }
+
+    function parseSessionJson(str) {
+        const s = String(str || '').trim();
+        if (!s.startsWith('{')) return null;
+        try {
+            const obj = JSON.parse(s);
+            return (obj && typeof obj === 'object' && !Array.isArray(obj)) ? obj : null;
+        } catch (e) {
+            return null;
+        }
+    }
+
     function looksLikeSessionPayload(val) {
-        if (!val) return false;
+        if (!val || Array.isArray(val)) return false;
         if (typeof val === 'string') {
             const s = val.trim();
             if (!s.startsWith('{')) return false;
-            return /"(?:role|peran|siswaId|userId|username)"\s*:/.test(s);
+            return /"(?:role|peran)"\s*:\s*"(?:siswa|student|guru|guru_kelas|guru_mapel|admin|kepsek)"/i.test(s);
         }
-        if (typeof val === 'object' && !Array.isArray(val)) {
-            return Boolean(val.role || val.peran || val.siswaId || val.userId || val.username);
+        if (typeof val === 'object') {
+            const r = String(val.role || val.peran || '').toLowerCase().trim();
+            return isStudentRole(r) || isStaffRole(r);
         }
         return false;
     }
 
-    // Catat niat klik/submit pengguna secara pasif di capture phase
+    function isLoginIntentActive() {
+        if (getHashPath().toLowerCase() === '/siswa/magic') return true;
+        return Date.now() <= state.loginFormIntentUntil;
+    }
+
+    function isSwitchOrLogoutActive() {
+        if (getHashPath().toLowerCase() === '/siswa/magic') return true;
+        return Date.now() <= state.switchAccountUntil;
+    }
+
+    // Bedakan klik Login (hanya di form login) vs klik Keluar/Ganti Akun/Impersonate
     function onUserInteraction(ev) {
         state.lastUserClickAt = Date.now();
         const el = ev.target?.closest?.('button, a, form, [role="button"], input[type="submit"]');
         if (!el) return;
-        const txt = (el.textContent || el.value || '').toLowerCase();
-        const isLoginForm = Boolean(el.closest?.('form')?.querySelector?.('input[type="password"], input[data-sl91-pwd="1"]'));
-        if (
-            isLoginForm ||
-            /masuk|login|sign\s*in|keluar|logout|sign\s*out|ganti\s*akun|imperson|pantau|masuk\s*sebagai|kembali\s*ke\s*admin/i.test(txt)
-        ) {
-            markAuthIntent(16000);
+        const txt = (el.textContent || el.value || '').toLowerCase().trim();
+
+        // 1. Klik Keluar / Ganti Akun / Impersonate Admin -> izinkan penggantian/penghapusan identitas tab
+        if (/keluar|logout|sign\s*out|ganti\s*akun|imperson|pantau|masuk\s*sebagai|kembali\s*ke\s*admin/i.test(txt)) {
+            state.switchAccountUntil = Date.now() + 12000;
+            return;
+        }
+
+        // 2. Klik tombol Masuk di dalam form password (hanya jika belum masuk portal overlay siswa)
+        if (!document.getElementById('sb92-portal-overlay')) {
+            const box = el.closest?.('form, .login-card, .card, section');
+            const hasPwd = Boolean(box?.querySelector?.('input[type="password"], input[data-sl91-pwd="1"]'));
+            if (hasPwd && /masuk|login|sign\s*in/i.test(txt)) {
+                state.loginFormIntentUntil = Date.now() + 12000;
+            }
         }
     }
 
     document.addEventListener('pointerdown', onUserInteraction, true);
     document.addEventListener('click', onUserInteraction, true);
-    document.addEventListener('submit', () => {
+    document.addEventListener('submit', (ev) => {
         state.lastUserClickAt = Date.now();
-        markAuthIntent(16000);
+        const formEl = ev.target;
+        if (!document.getElementById('sb92-portal-overlay') && formEl?.querySelector?.('input[type="password"], input[data-sl91-pwd="1"]')) {
+            state.loginFormIntentUntil = Date.now() + 12000;
+        }
     }, true);
 
     // =========================================================
-    // 2. ISOLASI SESI PER-TAB (sessionStorage) & GUARD localStorage
+    // 2. VIRTUALISASI SESI KE sessionStorage (0% DI localStorage FISIK)
     // =========================================================
     function getTabCopy(key) {
         try {
@@ -156,7 +205,7 @@
         } catch (e) {}
     }
 
-    function clearAllTabSessions() {
+    function clearAllTabCopies() {
         try {
             const toDel = [];
             for (let i = 0; i < window.sessionStorage.length; i++) {
@@ -165,63 +214,76 @@
             }
             toDel.forEach(k => nativeRemoveItem.call(window.sessionStorage, k));
         } catch (e) {}
+        state.lockedIdentityKey = '';
+        state.lockedRole = '';
+        state.lockedDisplayName = '';
     }
 
-    function hasAnyTabSession() {
-        try {
-            for (let i = 0; i < window.sessionStorage.length; i++) {
-                const k = window.sessionStorage.key(i) || '';
-                if (k.startsWith(TAB_SESS_PREFIX)) return true;
-            }
-        } catch (e) {}
-        return false;
+    function lockTabIdentity(ident) {
+        if (!ident || !ident.key) return;
+        state.lockedIdentityKey = ident.key;
+        state.lockedRole = ident.role;
+        state.lockedDisplayName = ident.name;
     }
 
-    // Saat awal tab dibuka (SEBELUM cloud-sync-db.js jalan):
-    // 1) Hapus key bocor lama, 2) Kunci sesi lokal sah perangkat ini ke sessionStorage tab
-    function bootstrapTabSessionLock() {
+    // Hapus SEMUA key sesi dari localStorage FISIK agar cloud-sync-db.js tidak pernah melihat & mengunggahnya!
+    function scrubAllPhysicalSessionKeys() {
         try {
-            const hadLeaked = nativeGetItem.call(window.localStorage, LEGACY_LEAKED_KEY) !== null;
-            if (hadLeaked) {
-                nativeRemoveItem.call(window.localStorage, LEGACY_LEAKED_KEY);
+            const keysToPurge = [];
+            for (let i = 0; i < window.localStorage.length; i++) {
+                const k = window.localStorage.key(i) || '';
+                if (!k || k === STAFF_PERSIST_KEY) continue;
+                if (isSessionStorageKey(k)) keysToPurge.push(k);
             }
-
-            if (hasAnyTabSession()) return;
-
-            const pathLow = getHashPath().toLowerCase();
-            // Jangan adopsi sesi lama jika membuka halaman utama dengan URL bersih namun berasal dari kebocoran
-            const candidates = [DIRECT_SISWA_KEY, 'edusmart_session', 'session', 'portal_session', 'currentUser'];
-            candidates.forEach(k => {
-                const raw = nativeGetItem.call(window.localStorage, k);
-                if (!raw || raw[0] !== '{') return;
-                try {
-                    const obj = JSON.parse(raw);
-                    if (!obj || typeof obj !== 'object') return;
-                    const role = String(obj.role || obj.peran || '').toLowerCase().trim();
-                    if (!role) return;
-
-                    // Jika sisa sesi siswa berasal dari key bocor lama saat di #/ -> bersihkan
-                    if (isStudentRole(role) && hadLeaked && (pathLow === '/' || pathLow === '')) {
-                        nativeRemoveItem.call(window.localStorage, k);
-                        return;
-                    }
-                    setTabCopy(k, raw);
-                } catch (e) {}
+            keysToPurge.forEach(k => {
+                try { nativeRemoveItem.call(window.localStorage, k); } catch (e) {}
             });
         } catch (e) {}
     }
-    bootstrapTabSessionLock();
 
-    // Bungkus Storage.prototype untuk menjaga isolasi sesi per-tab & blokir timpa latar belakang
+    function bootstrapTabSessionVirtualization() {
+        try {
+            // 1. Cek apakah tab ini sudah punya sesi di sessionStorage (misal baru di-reload F5)
+            const existingKeys = [DIRECT_SISWA_KEY, 'edusmart_session', 'session'];
+            for (const k of existingKeys) {
+                const tabRaw = getTabCopy(k);
+                const obj = parseSessionJson(tabRaw);
+                const ident = extractIdentityFromObj(obj);
+                if (ident) {
+                    lockTabIdentity(ident);
+                    break;
+                }
+            }
+
+            // 2. Jika tab baru dibuka: migrasikan HANYA sesi Staff yang sah (Guru/Admin/Kepsek) dari backup lokal
+            if (!state.lockedIdentityKey) {
+                const staffRaw = nativeGetItem.call(window.localStorage, STAFF_PERSIST_KEY)
+                    || nativeGetItem.call(window.localStorage, 'edusmart_session');
+                const obj = parseSessionJson(staffRaw);
+                if (obj && isStaffRole(obj.role || obj.peran)) {
+                    const ident = extractIdentityFromObj(obj);
+                    if (ident) {
+                        setTabCopy('edusmart_session', staffRaw);
+                        setTabCopy('session', staffRaw);
+                        nativeSetItem.call(window.localStorage, STAFF_PERSIST_KEY, staffRaw);
+                        lockTabIdentity(ident);
+                    }
+                }
+            }
+
+            // 3. Bersihkan SEMUA key sesi (edusmart_session, edusmart_siswa_direct_v1, dll.) dari localStorage FISIK!
+            scrubAllPhysicalSessionKeys();
+        } catch (e) {}
+    }
+    bootstrapTabSessionVirtualization();
+
+    // Proxy Storage.prototype: semua key sesi hidup eksklusif di sessionStorage per-tab!
     Storage.prototype.getItem = function (key) {
         const kStr = String(key || '');
         if (this === window.localStorage && isSessionStorageKey(kStr)) {
             if (kStr === LEGACY_LEAKED_KEY) return null;
-            const tabVal = getTabCopy(kStr);
-            if (tabVal !== null) return tabVal;
-            // Jika tab ini sudah punya sesi terkunci untuk key sesi lain (misal Guru di edusmart_session),
-            // jangan ambil key sesi siswa dari localStorage milik tab lain!
-            if (hasAnyTabSession()) return null;
+            if (kStr === STAFF_PERSIST_KEY) return nativeGetItem.call(this, kStr);
+            return getTabCopy(kStr);
         }
         return nativeGetItem.call(this, key);
     };
@@ -229,54 +291,56 @@
     Storage.prototype.setItem = function (key, val) {
         const kStr = String(key || '');
         if (this === window.localStorage && isSessionStorageKey(kStr)) {
+            // Selalu tolak key bocor lama
             if (kStr === LEGACY_LEAKED_KEY) {
                 state.blockedBgSessionWrites++;
                 return;
             }
-
-            const strVal = String(val ?? '');
-            const intentOk = isAuthIntentActive();
-            const curTabVal = getTabCopy(kStr) || getTabCopy('edusmart_session') || getTabCopy(DIRECT_SISWA_KEY);
-
-            // Jika bukan berasal dari aksi login/logout pengguna:
-            // tolak jika mencoba mengganti role / userId berbeda atau menyusupkan sesi ke tab kosong!
-            if (!intentOk) {
-                try {
-                    const nextObj = strVal.startsWith('{') ? JSON.parse(strVal) : null;
-                    if (!curTabVal && nextObj && (nextObj.role || nextObj.peran)) {
-                        // Ada proses latar belakang mencoba memasukkan sesi baru ke tab yang sedang logout/login
-                        const curPath = getHashPath().toLowerCase();
-                        if (curPath === '/' || curPath === '' || curPath.includes('login')) {
-                            state.blockedBgSessionWrites++;
-                            return;
-                        }
-                    }
-                    if (curTabVal && nextObj) {
-                        const curObj = JSON.parse(curTabVal);
-                        const curRole = String(curObj?.role || curObj?.peran || '').toLowerCase();
-                        const nxtRole = String(nextObj?.role || nextObj?.peran || '').toLowerCase();
-                        const curUid  = String(curObj?.userId || curObj?.siswaId || curObj?.id || curObj?.username || '');
-                        const nxtUid  = String(nextObj?.userId || nextObj?.siswaId || nextObj?.id || nextObj?.username || '');
-                        if ((curRole && nxtRole && curRole !== nxtRole) || (curUid && nxtUid && curUid !== nxtUid)) {
-                            state.blockedBgSessionWrites++;
-                            return;
-                        }
-                    }
-                } catch (e) {}
+            if (kStr === STAFF_PERSIST_KEY) {
+                return nativeSetItem.call(this, kStr, val);
             }
 
-            // Jika menulis sesi Staff -> pastikan sesi Direct Siswa di tab ini dibersihkan (dan sebaliknya)
-            try {
-                const parsed = strVal.startsWith('{') ? JSON.parse(strVal) : null;
-                if (parsed && isStaffRole(parsed.role || parsed.peran)) {
-                    setTabCopy(DIRECT_SISWA_KEY, null);
-                    nativeRemoveItem.call(window.localStorage, DIRECT_SISWA_KEY);
-                }
-            } catch (e) {}
+            const strVal = String(val ?? '');
+            const nextObj = parseSessionJson(strVal);
+            const nextIdent = extractIdentityFromObj(nextObj);
 
-            // Kunci di sessionStorage tab ini + simpan ke localStorage
+            // A. Jika tab ini SUDAH terkunci pada satu akun (misal Siswa A):
+            //    TOLAK KERAS penimpaan oleh akun berbeda (misal Siswa B) kecuali pengguna klik Keluar/Ganti Akun/Impersonate!
+            if (state.lockedIdentityKey && nextIdent && nextIdent.key !== state.lockedIdentityKey) {
+                if (!isSwitchOrLogoutActive()) {
+                    state.blockedBgSessionWrites++;
+                    return;
+                }
+                // Pergantian akun sah oleh pengguna -> bersihkan sesi lama dulu
+                clearAllTabCopies();
+            }
+
+            // B. Jika tab ini BELUM login (kosong):
+            //    Hanya izinkan penulisan sesi baru bila benar-benar dari aksi Login/Magic Link pengguna!
+            if (!state.lockedIdentityKey && nextIdent) {
+                if (!isLoginIntentActive() && !isSwitchOrLogoutActive()) {
+                    state.blockedBgSessionWrites++;
+                    return;
+                }
+            }
+
+            // Simpan HANYA ke sessionStorage tab ini (0% di localStorage fisik -> anti bocor ke Cloud!)
             setTabCopy(kStr, strVal);
-            return nativeSetItem.call(this, key, val);
+
+            // Kunci identitas tab seketika saat sesi valid tertulis
+            if (nextIdent) {
+                lockTabIdentity(nextIdent);
+                if (isStaffRole(nextIdent.role)) {
+                    setTabCopy(DIRECT_SISWA_KEY, null);
+                    try { nativeSetItem.call(window.localStorage, STAFF_PERSIST_KEY, strVal); } catch (e) {}
+                } else if (isStudentRole(nextIdent.role)) {
+                    try { nativeRemoveItem.call(window.localStorage, STAFF_PERSIST_KEY); } catch (e) {}
+                }
+            }
+
+            // Pastikan key sesi tidak pernah muncul di localStorage fisik
+            try { nativeRemoveItem.call(window.localStorage, kStr); } catch (e) {}
+            return;
         }
         return nativeSetItem.call(this, key, val);
     };
@@ -284,26 +348,42 @@
     Storage.prototype.removeItem = function (key) {
         const kStr = String(key || '');
         if (this === window.localStorage && isSessionStorageKey(kStr)) {
-            // Jika pengguna yang mengklik keluar / ganti akun -> bersihkan tab ini & localStorage
-            if (isAuthIntentActive() || kStr === LEGACY_LEAKED_KEY) {
-                setTabCopy(kStr, null);
-                return nativeRemoveItem.call(this, key);
-            }
-            // Abaikan penghapusan sesi nyasar dari sinkronisasi latar belakang saat tab sedang aktif bekerja
-            if (hasAnyTabSession()) {
-                state.blockedBgSessionWrites++;
+            if (kStr === LEGACY_LEAKED_KEY) {
+                try { nativeRemoveItem.call(this, kStr); } catch (e) {}
                 return;
             }
+            if (isSwitchOrLogoutActive() || !state.lockedIdentityKey) {
+                setTabCopy(kStr, null);
+                try { nativeRemoveItem.call(this, kStr); } catch (e) {}
+                if (kStr === 'edusmart_session' || kStr === DIRECT_SISWA_KEY) {
+                    clearAllTabCopies();
+                    try { nativeRemoveItem.call(this, STAFF_PERSIST_KEY); } catch (e) {}
+                }
+                return;
+            }
+            // Abaikan penghapusan sesi nyasar dari proses latar belakang saat tab sedang aktif
+            state.blockedBgSessionWrites++;
+            return;
         }
         return nativeRemoveItem.call(this, key);
     };
 
     // =========================================================
-    // 3. NETWORK FETCH FIREWALL (BLOKIR KEY SESI DI SUPABASE)
+    // 3. NETWORK FETCH FIREWALL (FIX OBJEK URL @supabase/supabase-js@2)
     // =========================================================
+    function resolveFetchUrl(input) {
+        if (typeof input === 'string') return input;
+        if (typeof URL !== 'undefined' && input instanceof URL) return input.href;
+        if (input && typeof input === 'object') {
+            if (typeof input.url === 'string') return input.url;
+            if (typeof input.href === 'string') return input.href;
+        }
+        return String(input || '');
+    }
+
     function isKvSessionRow(row) {
         if (!row || typeof row !== 'object' || Array.isArray(row)) return false;
-        const keyFields = ['key', 'k', 'storage_key', 'item_key', 'name', 'id'];
+        const keyFields = ['key', 'k', 'storage_key', 'item_key', 'doc_key', 'data_key', 'name', 'id'];
         for (const f of keyFields) {
             if (typeof row[f] === 'string' && isSessionStorageKey(row[f])) {
                 return true;
@@ -313,7 +393,7 @@
     }
 
     function stripSessionDataDeep(node, depth = 0) {
-        if (!node || typeof node !== 'object' || depth > 6) {
+        if (!node || typeof node !== 'object' || depth > 7) {
             return { changed: false, value: node };
         }
 
@@ -332,16 +412,14 @@
             return { changed, value: changed ? out : node };
         }
 
-        // Single object
         let changed = false;
         const out = {};
         for (const [k, v] of Object.entries(node)) {
-            if (isSessionStorageKey(k) && (EXPLICIT_SESSION_KEYS.has(k.toLowerCase()) || looksLikeSessionPayload(v))) {
+            if (isSessionStorageKey(k) && !Array.isArray(v) && (EXPLICIT_SESSION_KEYS.has(k.toLowerCase()) || looksLikeSessionPayload(v))) {
                 changed = true;
                 continue;
             }
-            // Jika properti berisi string JSON yang membungkus map key-value (misal payload/state/data)
-            if (typeof v === 'string' && v.length > 20 && (v.includes('edusmart_session') || v.includes('edusmart_siswa_direct'))) {
+            if (typeof v === 'string' && v.length > 15 && /edusmart_session|siswa_direct|portal_session|currentUser|local_siswa_sess/i.test(v)) {
                 try {
                     const innerParsed = JSON.parse(v);
                     const innerRes = stripSessionDataDeep(innerParsed, depth + 1);
@@ -362,21 +440,20 @@
     function shouldFilterSupabaseUrl(urlStr) {
         const u = String(urlStr || '').toLowerCase();
         if (!u.includes('/rest/v1/')) return false;
-        // Jangan sentuh tabel khusus Tahap 92 (bukan tabel session sync)
         if (u.includes('portal_student_accounts') || u.includes('portal_cbt_submissions')) return false;
         return true;
     }
 
     if (nativeFetch) {
         window.fetch = async function sf94GuardedFetch(input, init) {
-            const urlStr = typeof input === 'string' ? input : (input?.url || '');
+            const urlStr = resolveFetchUrl(input);
             if (!shouldFilterSupabaseUrl(urlStr)) {
                 return nativeFetch(input, init);
             }
 
             const method = String(init?.method || (input && typeof input === 'object' ? input.method : 'GET') || 'GET').toUpperCase();
 
-            // A. FILTER PUSH (POST / PUT / PATCH): cegah key sesi naik ke Supabase
+            // A. FILTER PUSH (POST / PUT / PATCH): buang semua key sesi sebelum menyentuh Supabase
             if (['POST', 'PUT', 'PATCH'].includes(method) && init && typeof init.body === 'string' && init.body.trim()) {
                 const rawBody = init.body.trim();
                 if (rawBody[0] === '{' || rawBody[0] === '[') {
@@ -398,16 +475,15 @@
                 }
             }
 
-            // Kirim request ke Supabase
             const resp = await nativeFetch(input, init);
 
-            // B. FILTER PULL (GET): buang sisa key sesi yang terlanjur ada di Supabase sebelum dibaca browser!
+            // B. FILTER PULL (GET): buang sisa key sesi lama dari Supabase sebelum dibaca browser
             if (method === 'GET' && resp && resp.ok && resp.status !== 204 && resp.status !== 304) {
                 const ct = (resp.headers.get('content-type') || '').toLowerCase();
                 if (ct.includes('application/json')) {
                     try {
                         const text = await resp.text();
-                        if (!text || (!text.includes('session') && !text.includes('currentUser') && !text.includes('siswa_direct'))) {
+                        if (!text || !/session|currentUser|siswa_direct|local_siswa_sess/i.test(text)) {
                             const h0 = new Headers(resp.headers);
                             h0.delete('content-length');
                             h0.delete('content-encoding');
@@ -488,7 +564,6 @@
         (document.head || document.documentElement).appendChild(style);
     }
 
-    // Hitung sidik jari ringan seluruh data non-sesi di localStorage untuk deteksi perubahan nyata
     function computeLocalDataSignature() {
         try {
             const parts = [];
@@ -519,7 +594,6 @@
                 return true;
             }
         }
-        // Modal terbuka di #app atau root modal modul
         const modal = document.querySelector('.modal-backdrop, .modal-box');
         if (modal) {
             const r = modal.getBoundingClientRect();
@@ -549,9 +623,7 @@
         if (!snap) return;
         const apply = () => {
             try {
-                if (snap.winY > 0 || snap.winX > 0) {
-                    window.scrollTo(snap.winX, snap.winY);
-                }
+                if (snap.winY > 0 || snap.winX > 0) window.scrollTo(snap.winX, snap.winY);
                 if (snap.scrollers && snap.scrollers.length > 0) {
                     const nodes = document.querySelectorAll(
                         '#app .rt83-matrix-scroll, #app .al82-table-scroll, #app .table-responsive, #app .ks-setor-wrap'
@@ -615,7 +687,6 @@
         restoreScrollPositions(snap);
     };
 
-    // Bungkus handleRouteChange di lapisan paling luar agar seluruh layar Guru/Admin/Kepsek stabil
     function installOuterRouteStabilizer() {
         if (state.routeStabilizerInstalled) return;
         if (typeof window.handleRouteChange !== 'function') return;
@@ -628,20 +699,18 @@
             const now = Date.now();
             const isUserDriven = (now - state.lastUserClickAt) < 1300 || (now - state.lastHashChangeAt) < 900;
 
-            // Terapkan proteksi anti-goyang hanya pada pembaruan latar belakang di rute Guru/Admin/Kepsek yang sama
             if (isStaff && isSameRoute && !isUserDriven) {
                 const curSig = computeLocalDataSignature();
                 if (curSig === state.lastRenderedDataSig) {
                     state.skippedIdenticalRenders++;
-                    return; // Data tidak berubah -> nol kedipan, nol goyang!
+                    return;
                 }
                 if (isTeacherActivelyInteracting()) {
                     state.deferredRenders++;
                     showDeferredRefreshPill();
-                    return; // Guru sedang mengetik / buka modal -> tunda & tampilkan pil tenang!
+                    return;
                 }
 
-                // Data memang berubah & guru sedang tidak mengetik -> render mulus dengan Scroll & Height Lock
                 const snap = captureScrollPositions();
                 lockAppHeightBriefly();
                 removeDeferredRefreshPill();
@@ -652,7 +721,6 @@
                 return res;
             }
 
-            // Navigasi normal oleh pengguna
             removeDeferredRefreshPill();
             if (isStaff && isSameRoute) {
                 const snap = captureScrollPositions();
@@ -677,23 +745,17 @@
     // 5. DIAGNOSTIK CONSOLE (Ketik: sf94Inspect())
     // =========================================================
     window.sf94Inspect = function () {
-        let tabKeys = [];
-        try {
-            for (let i = 0; i < window.sessionStorage.length; i++) {
-                const k = window.sessionStorage.key(i) || '';
-                if (k.startsWith(TAB_SESS_PREFIX)) tabKeys.push(k.slice(TAB_SESS_PREFIX.length));
-            }
-        } catch (e) {}
-
+        const hasPhysicalSession = nativeGetItem.call(window.localStorage, 'edusmart_session') !== null;
         const info = {
-            versi: 'Tahap 94 (Session Firewall + Anti-Jitter)',
-            sesiTerkunciDiTabIni: tabKeys.join(', ') || '(belum login)',
+            versi: 'Tahap 94.1 (Virtualized Session + URL Fetch Firewall)',
+            identitasTerkunciDiTabIni: state.lockedIdentityKey || '(belum login)',
+            namaAktifDiTabIni: state.lockedDisplayName || '-',
+            edusmartSessionDiLocalStorageFisik: hasPhysicalSession ? 'BAHAYA (ADA)' : 'AMAN (TIDAK ADA)',
             pushSesiDiblokirKeCloud: state.blockedPushCount,
             pullSesiDisaringDariCloud: state.blockedPullCount,
-            timpaSesiLatarDitolak: state.blockedBgSessionWrites,
+            timpaAkunBedaDitolak: state.blockedBgSessionWrites,
             refreshSiaSiaDicegah: state.skippedIdenticalRenders,
-            refreshDitundaSaatKetik: state.deferredRenders,
-            stabilizerAktif: state.routeStabilizerInstalled
+            refreshDitundaSaatKetik: state.deferredRenders
         };
         console.table([info]);
         return info;
@@ -705,11 +767,13 @@
     }, true);
 
     window.addEventListener('DOMContentLoaded', () => {
+        scrubAllPhysicalSessionKeys();
         injectAntiJitterStyles();
         setTimeout(installOuterRouteStabilizer, 650);
     });
 
     window.addEventListener('load', () => {
+        scrubAllPhysicalSessionKeys();
         injectAntiJitterStyles();
         setTimeout(installOuterRouteStabilizer, 250);
     });
