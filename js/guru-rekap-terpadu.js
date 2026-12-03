@@ -1,16 +1,16 @@
 /* =========================================================
-   TAHAP 95: REKAP PENILAIAN AKADEMIK TERPADU
+   TAHAP 95.1: REKAP PENILAIAN AKADEMIK TUNGGAL (FIXED-COLUMN)
    (js/guru-rekap-terpadu.js)
-   - NON-DESTRUKTIF: BACA/TULIS guru_rekap_tanggal_v1 (SINKRON PORTAL SISWA)
-   - DUAL-ENTRY: REKAP MANUAL (BACKDATE BEBAS) + ASESMEN ONLINE (CBT)
-   - MATRIKS RATA-RATA PER MAPEL (KLIK ANGKA -> MODAL RIWAYAT LENGKAP)
-   - PEMBOBOTAN NILAI AKHIR: MODE KURMER (FMT/SMT/STS/SAS) & MODE 70/30
-   - UBAH TANGGAL SESI ONLINE 1-KLIK (SINKRON KE PAKET & CBT)
-   - TERSEDIA DI #/guru/rekap-penilaian & PANEL RINGKAS DI #/guru/analisis-nilai
-   - CETAK REKAP LEGAL PUTIH HEMAT TINTA (TANPA KOP SURAT)
+   - MENGGANTIKAN TAMPILAN LAMA DI #/guru/rekap-penilaian (ANTI DOBEL)
+   - MODE 1 (DEFAULT): FOKUS PER MAPEL -> KOLOM TETAP SESUAI SKEMA BOBOT
+   - MODE 2: LEGER SEMUA MAPEL (HEADER KODE SINGKAT + STICKY KIRI-KANAN)
+   - TAB 3: DAFTAR SESI VERTIKAL (FILTER BULAN, MAPEL & SUMBER)
+   - KLIK ANGKA NILAI -> MODAL RIWAYAT PENILAIAN + FILTER KATEGORI
+   - DUAL-ENTRY: INPUT MANUAL BACKDATE + UBAH TANGGAL ASESMEN ONLINE
+   - CETAK LEGAL PUTIH HEMAT TINTA (MENGIKUTI MODE AKTIF, TANPA KOP)
    ========================================================= */
 
-(function initRekapPenilaianTerpaduTahap95() {
+(function initRekapPenilaianTerpaduTahap95_1() {
     if (window._rt95Initialized) return;
     window._rt95Initialized = true;
 
@@ -29,6 +29,28 @@
         'Bahasa Inggris'
     ];
 
+    const MAPEL_ABBR_MAP = {
+        'bahasa indonesia': 'B.IND',
+        'matematika': 'MTK',
+        'ipas': 'IPAS',
+        'ipa': 'IPA',
+        'ips': 'IPS',
+        'pendidikan pancasila': 'PANC',
+        'ppkn': 'PPKN',
+        'pkn': 'PKN',
+        'pai & budi pekerti': 'PAI',
+        'pendidikan agama islam': 'PAI',
+        'pai': 'PAI',
+        'pjok': 'PJOK',
+        'seni budaya': 'SBDP',
+        'sbdp': 'SBDP',
+        'seni rupa': 'S.RUPA',
+        'seni musik': 'S.MUSIK',
+        'bahasa inggris': 'B.ING',
+        'muatan lokal': 'MULOK',
+        'mulok': 'MULOK'
+    };
+
     const DEFAULT_WEIGHT_CONFIG = {
         mode: 'kurmer', // 'kurmer' | 'pk7030'
         kurmer: { formatif: 30, sumatif: 30, sts: 20, sas: 20 },
@@ -38,26 +60,32 @@
 
     const state = {
         selectedClassId: '',
-        activeViewTab: 'matriks',   // 'matriks' | 'sesi'
-        filterMapel: 'all',
+        activeViewTab: 'mapel',     // 'mapel' (Mode 1) | 'leger' (Mode 2) | 'sesi' (Daftar Vertikal)
+        selectedMapel: '',
+        filterMonth: 'all',         // 'all' | 'YYYY-MM'
+        filterSesiMapel: 'all',
         filterSource: 'all',        // 'all' | 'manual' | 'online'
-        analisisMatrixOpen: false,  // Panel toggle pada #/guru/analisis-nilai
         lastMountSig: '',
         mountTimer: 0
     };
     window._rt95State = state;
 
     // =========================================================
-    // 1. INJEKSI CSS MANDIRI (TANPA PERLU UBAH style.css)
+    // 1. INJEKSI CSS MANDIRI (SEMBUNYIKAN PANEL LAMA + FIXED COLUMN)
     // =========================================================
     function ensureStyles() {
         if (document.getElementById('rt95-terpadu-css')) return;
         const style = document.createElement('style');
         style.id = 'rt95-terpadu-css';
         style.textContent = `
+            /* Jadikan Rekap Terpadu sebagai tampilan tunggal di #/guru/rekap-penilaian */
+            [data-rt95-host="1"] > :not(#rt95-terpadu-root):not(header):not(.ks-setor-topbar):not(.topbar):not(.navbar):not(nav) {
+                display: none !important;
+            }
+
             #rt95-terpadu-root {
                 max-width: 1280px;
-                margin: 0 auto 16px;
+                margin: 0 auto 24px;
             }
             .rt95-shell-card {
                 padding: 16px 18px;
@@ -87,14 +115,31 @@
                 flex-wrap: wrap;
                 align-items: center;
             }
+
+            .rt95-kpi-strip {
+                display: grid;
+                grid-template-columns: repeat(4, minmax(0, 1fr));
+                gap: 9px;
+                margin-bottom: 12px;
+            }
+            .rt95-kpi {
+                padding: 9px 12px;
+                border-radius: 11px;
+                border: 1px solid #e2e8f0;
+                background: #f8fafc;
+            }
+            .rt95-kpi span   { display: block; font-size: 0.7rem; color: #64748b; font-weight: 700; }
+            .rt95-kpi strong { display: block; font-size: 1.05rem; color: #0f172a; margin-top: 2px; }
+            .rt95-kpi small  { display: block; font-size: 0.69rem; color: #475569; margin-top: 2px; }
+
             .rt95-toolbar {
                 display: flex;
                 align-items: center;
                 justify-content: space-between;
                 gap: 10px;
                 flex-wrap: wrap;
-                margin-bottom: 12px;
-                padding: 10px 12px;
+                margin-bottom: 10px;
+                padding: 9px 12px;
                 border-radius: 12px;
                 background: #f8fafc;
                 border: 1px solid #e2e8f0;
@@ -113,7 +158,9 @@
                 font-size: 0.79rem;
                 font-weight: 700;
                 cursor: pointer;
+                transition: all 0.13s ease;
             }
+            .rt95-tab:hover { border-color: #93c5fd; background: #eff6ff; }
             .rt95-tab.active {
                 background: #0f172a;
                 border-color: #0f172a;
@@ -133,22 +180,44 @@
                 font-size: 0.78rem;
                 color: #0f172a;
             }
-            .rt95-kpi-strip {
-                display: grid;
-                grid-template-columns: repeat(4, minmax(0, 1fr));
-                gap: 9px;
-                margin-bottom: 12px;
-            }
-            .rt95-kpi {
-                padding: 10px 12px;
-                border-radius: 12px;
-                border: 1px solid #e2e8f0;
-                background: #f8fafc;
-            }
-            .rt95-kpi span   { display: block; font-size: 0.71rem; color: #64748b; font-weight: 700; }
-            .rt95-kpi strong { display: block; font-size: 1.08rem; color: #0f172a; margin-top: 2px; }
-            .rt95-kpi small  { display: block; font-size: 0.69rem; color: #475569; margin-top: 2px; }
 
+            /* Bar Pil Mapel untuk Mode 1 Fokus Mapel */
+            .rt95-mapel-bar {
+                display: flex;
+                gap: 6px;
+                flex-wrap: wrap;
+                align-items: center;
+                margin-bottom: 11px;
+            }
+            .rt95-mapel-pill {
+                display: inline-flex;
+                align-items: center;
+                gap: 5px;
+                padding: 5px 11px;
+                border-radius: 999px;
+                border: 1.5px solid #cbd5e1;
+                background: #ffffff;
+                color: #334155;
+                font-size: 0.76rem;
+                font-weight: 700;
+                cursor: pointer;
+            }
+            .rt95-mapel-pill:hover { border-color: #60a5fa; background: #eff6ff; }
+            .rt95-mapel-pill.active {
+                background: #2563eb;
+                border-color: #2563eb;
+                color: #ffffff;
+            }
+            .rt95-mapel-pill em {
+                font-style: normal;
+                padding: 1px 6px;
+                border-radius: 999px;
+                font-size: 0.66rem;
+                background: rgba(148, 163, 184, 0.24);
+            }
+            .rt95-mapel-pill.active em { background: rgba(255, 255, 255, 0.24); }
+
+            /* Tabel Fixed-Column & Leger Sticky Kiri-Kanan */
             .rt95-matrix-wrap {
                 overflow-x: auto;
                 border-radius: 12px;
@@ -161,41 +230,62 @@
                 font-size: 0.81rem;
             }
             .rt95-table th, .rt95-table td {
-                padding: 8px 9px;
+                padding: 7px 8px;
                 border-bottom: 1px solid #e2e8f0;
                 border-right: 1px solid #f1f5f9;
+                vertical-align: middle;
             }
             .rt95-table thead th {
                 background: #f1f5f9;
                 color: #1e293b;
                 font-weight: 800;
-                font-size: 0.75rem;
+                font-size: 0.74rem;
                 position: sticky;
                 top: 0;
                 z-index: 2;
                 white-space: nowrap;
             }
-            .rt95-table th.col-sticky, .rt95-table td.col-sticky {
+            .rt95-table th.col-sticky-left, .rt95-table td.col-sticky-left {
                 position: sticky;
                 left: 0;
                 z-index: 3;
                 background: #ffffff;
                 border-right: 1.5px solid #cbd5e1;
-                min-width: 185px;
+                min-width: 175px;
             }
-            .rt95-table thead th.col-sticky {
+            .rt95-table thead th.col-sticky-left {
                 background: #f1f5f9;
-                z-index: 4;
+                z-index: 5;
+            }
+            .rt95-table th.col-sticky-right, .rt95-table td.col-sticky-right {
+                position: sticky;
+                right: 0;
+                z-index: 3;
+                background: #f8faff;
+                border-left: 1.5px solid #c7d2fe;
+                min-width: 86px;
+            }
+            .rt95-table thead th.col-sticky-right {
+                background: #e0e7ff;
+                color: #312e81;
+                z-index: 5;
             }
             .rt95-table tbody tr:hover td { background: #f8fbff; }
+            .rt95-table tbody tr:hover td.col-sticky-left { background: #f8fbff; }
+            .rt95-table tbody tr:hover td.col-sticky-right { background: #eef2ff; }
+            .rt95-col-fixed-score {
+                width: 96px;
+                min-width: 84px;
+                text-align: center;
+            }
 
-            /* Tombol Angka Rata-Rata (Klik -> Riwayat!) */
+            /* Tombol Nilai Klik -> Riwayat */
             .rt95-score-btn {
                 display: inline-flex;
                 flex-direction: column;
                 align-items: center;
                 justify-content: center;
-                min-width: 58px;
+                min-width: 56px;
                 padding: 4px 8px;
                 border-radius: 9px;
                 border: 1.5px solid #bfdbfe;
@@ -209,23 +299,25 @@
                 box-shadow: 0 3px 10px rgba(37, 99, 235, 0.18);
                 border-color: #2563eb;
             }
-            .rt95-score-btn strong { font-size: 0.92rem; line-height: 1.1; }
-            .rt95-score-btn small  { font-size: 0.63rem; opacity: 0.82; margin-top: 1px; }
+            .rt95-score-btn strong { font-size: 0.91rem; line-height: 1.1; }
+            .rt95-score-btn small  { font-size: 0.62rem; opacity: 0.82; margin-top: 1px; white-space: nowrap; }
             .rt95-score-btn.is-tuntas { background: #ecfdf5; border-color: #86efac; color: #065f46; }
             .rt95-score-btn.is-bimbing { background: #fef2f2; border-color: #fca5a5; color: #991b1b; }
             .rt95-score-btn.is-empty {
                 background: #f8fafc;
                 border: 1px dashed #cbd5e1;
                 color: #94a3b8;
-                min-width: 48px;
+                min-width: 44px;
+                padding: 5px 8px;
             }
+
             .rt95-final-btn {
                 display: inline-flex;
                 flex-direction: column;
                 align-items: center;
-                min-width: 64px;
-                padding: 5px 9px;
-                border-radius: 10px;
+                min-width: 62px;
+                padding: 4px 9px;
+                border-radius: 9px;
                 border: 1.5px solid #6366f1;
                 background: linear-gradient(135deg, #eef2ff 0%, #eff6ff 100%);
                 color: #312e81;
@@ -236,8 +328,8 @@
                 background: #e0e7ff;
                 box-shadow: 0 3px 10px rgba(79, 70, 229, 0.18);
             }
-            .rt95-final-btn strong { font-size: 0.96rem; line-height: 1.1; }
-            .rt95-final-btn small  { font-size: 0.62rem; font-weight: 700; color: #4338ca; }
+            .rt95-final-btn strong { font-size: 0.94rem; line-height: 1.1; }
+            .rt95-final-btn small  { font-size: 0.61rem; font-weight: 700; color: #4338ca; }
 
             .rt95-src-badge {
                 display: inline-flex;
@@ -245,36 +337,19 @@
                 gap: 4px;
                 padding: 2px 8px;
                 border-radius: 999px;
-                font-size: 0.69rem;
+                font-size: 0.68rem;
                 font-weight: 800;
                 white-space: nowrap;
             }
             .rt95-src-badge.is-manual { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
             .rt95-src-badge.is-online { background: #dbeafe; color: #1d4ed8; border: 1px solid #93c5fd; }
 
-            .rt95-sesi-grid {
-                display: grid;
-                grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-                gap: 10px;
-            }
-            .rt95-sesi-card {
-                padding: 12px 14px;
-                border-radius: 12px;
-                border: 1.5px solid #e2e8f0;
-                background: #f8fafc;
-                display: flex;
-                flex-direction: column;
-                gap: 7px;
-            }
-            .rt95-sesi-card.is-online { border-color: #bfdbfe; background: #f8fbff; }
-            .rt95-sesi-card.is-manual { border-color: #fde68a; background: #fffdf5; }
-
-            /* Banner Ringkas pada #/guru/analisis-nilai */
+            /* Pintasan Ringkas di Halaman Analisis Nilai */
             #rt95-analisis-toggle-wrap {
                 margin: 0 0 12px;
             }
             .rt95-analisis-banner {
-                padding: 11px 15px;
+                padding: 10px 14px;
                 border-radius: 13px;
                 background: linear-gradient(135deg, #eff6ff 0%, #f5f3ff 100%);
                 border: 1.5px solid #a5b4fc;
@@ -285,7 +360,7 @@
                 flex-wrap: wrap;
             }
 
-            /* Form Modal Input Manual & Bobot */
+            /* Modal Form & History */
             .rt95-form-grid {
                 display: grid;
                 grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -321,7 +396,7 @@
                 border-radius: 11px;
                 background: #eff6ff;
                 border: 1.5px solid #93c5fd;
-                font-size: 0.81rem;
+                font-size: 0.8rem;
                 color: #1e3a8a;
             }
             @media (max-width: 780px) {
@@ -333,7 +408,7 @@
     }
 
     // =========================================================
-    // 2. HELPER DATA, TANGGAL, STORAGE & CLOUD FLUSH
+    // 2. HELPER DATA, SINGKATAN MAPEL, BULAN & CLOUD FLUSH
     // =========================================================
     function core() {
         return window.GuruAsesmenCore || null;
@@ -363,6 +438,27 @@
         if (!m) return String(iso || '-');
         const bln = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
         return `${parseInt(m[3], 10)} ${bln[parseInt(m[2], 10) - 1] || m[2]} ${m[1]}`;
+    }
+
+    function formatMonthId(ym) {
+        const m = String(ym || '').match(/^(\d{4})-(\d{2})$/);
+        if (!m) return ym || '-';
+        const bln = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+        return `${bln[parseInt(m[2], 10) - 1] || m[2]} ${m[1]}`;
+    }
+
+    function getMapelShortCode(mapel) {
+        const raw = String(mapel || '').trim();
+        const low = raw.toLowerCase();
+        if (MAPEL_ABBR_MAP[low]) return MAPEL_ABBR_MAP[low];
+        for (const [k, v] of Object.entries(MAPEL_ABBR_MAP)) {
+            if (low.includes(k)) return v;
+        }
+        const words = raw.split(/\s+/).filter(Boolean);
+        if (words.length >= 2) {
+            return (words[0].slice(0, 2) + '.' + words[1].slice(0, 3)).toUpperCase();
+        }
+        return raw.slice(0, 5).toUpperCase();
     }
 
     function readRaw(key, fallback) {
@@ -456,6 +552,21 @@
         };
     }
 
+    function getActiveCategoryDefs(weightConfig) {
+        if (weightConfig.mode === 'pk7030') {
+            return [
+                { key: 'pengetahuan', label: 'Pengetahuan', shortLabel: 'Pengetahuan', weight: weightConfig.pk7030.pengetahuan },
+                { key: 'keterampilan', label: 'Keterampilan', shortLabel: 'Keterampilan', weight: weightConfig.pk7030.keterampilan }
+            ];
+        }
+        return [
+            { key: 'formatif', label: 'Formatif', shortLabel: 'Formatif', weight: weightConfig.kurmer.formatif },
+            { key: 'sumatif', label: 'Sumatif', shortLabel: 'Sumatif', weight: weightConfig.kurmer.sumatif },
+            { key: 'sts', label: 'STS / PTS', shortLabel: 'STS', weight: weightConfig.kurmer.sts },
+            { key: 'sas', label: 'SAS / PAS', shortLabel: 'SAS', weight: weightConfig.kurmer.sas }
+        ];
+    }
+
     function classifyCategory(entry) {
         const j = String(entry?.jenis || 'formatif').toLowerCase().trim();
         const r = String(entry?.ranah || '').toLowerCase().trim();
@@ -467,10 +578,12 @@
         else if (j === 'sumatif' || j.includes('sumatif') || j === 'uh' || j.includes('lingkup')) kurmerCat = 'sumatif';
         else kurmerCat = 'formatif';
 
-        return {
-            kurmerCat,
-            pkCat: isSkill ? 'keterampilan' : 'pengetahuan'
-        };
+        return { kurmerCat, pkCat: isSkill ? 'keterampilan' : 'pengetahuan' };
+    }
+
+    function getEntryActiveCategoryKey(entry, weightConfig) {
+        const cat = classifyCategory(entry);
+        return weightConfig.mode === 'pk7030' ? cat.pkCat : cat.kurmerCat;
     }
 
     function computeEffectiveScore(gradeObj, kktp, policy) {
@@ -495,7 +608,6 @@
         return Math.round(Math.max(orig, rem));
     }
 
-    // Gabungkan otomatis seluruh paket Online/CBT ke guru_rekap_tanggal_v1 tanpa menyentuh entri Manual!
     function loadAndSyncClassLedger(classId, students) {
         const allLedgers = readRaw(REKAP_KEY, {});
         const ledger = (allLedgers && typeof allLedgers === 'object' && allLedgers[classId])
@@ -527,7 +639,6 @@
             const subs = linkedTest?.submissions || {};
             const isPool = Boolean(linkedTest?.poolConfig?.enabled);
 
-            // Hitung skor dari paket & CBT
             const computedGrades = {};
             let hasAnyScore = false;
 
@@ -587,7 +698,7 @@
                 entry = {
                     id: `onl_${paket.id}`,
                     sourcePaketId: paket.id,
-                    sourceType: linkedTest ? 'online' : 'online',
+                    sourceType: 'online',
                     linkedCbtTestId: linkedTest?.id || paket.linkedCbtTestId || '',
                     tanggalAsesmen: resolvedDate,
                     mapel: paket.mapel || linkedTest?.mapel || 'Umum',
@@ -632,7 +743,6 @@
             });
         });
 
-        // Pastikan seluruh entri manual memiliki sourceType & nilai final terhitung rapi
         ledger.entries.forEach(e => {
             if (!e.sourceType) e.sourceType = e.sourcePaketId ? 'online' : 'manual';
             if (!e.ranah) e.ranah = /keterampilan|praktik|proyek/i.test(String(e.jenis || '')) ? 'keterampilan' : 'pengetahuan';
@@ -666,31 +776,26 @@
     }
 
     // =========================================================
-    // 4. MESIN HITUNG RATA-RATA MAPEL & NILAI AKHIR BERBOBOT
+    // 4. MESIN HITUNG FIXED-COLUMN (MODE 1) & LEGER (MODE 2)
     // =========================================================
     function computeWeightedGrade(items, weightConfig) {
+        const catDefs = getActiveCategoryDefs(weightConfig);
         if (!items || items.length === 0) {
-            return { finalValue: null, simpleAvg: null, breakdown: [], mode: weightConfig.mode };
+            return {
+                finalValue: null,
+                simpleAvg: null,
+                activeWeightTotal: 0,
+                mode: weightConfig.mode,
+                breakdown: catDefs.map(d => ({ ...d, count: 0, avg: null, exactAvg: null, contrib: 0 }))
+            };
         }
+
         const simpleAvg = Math.round((items.reduce((s, it) => s + it.nilai, 0) / items.length) * 10) / 10;
+        const bucketMap = new Map(catDefs.map(d => [d.key, { ...d, vals: [] }]));
 
-        const buckets = weightConfig.mode === 'pk7030'
-            ? [
-                { key: 'pengetahuan', label: 'Pengetahuan', weight: weightConfig.pk7030.pengetahuan, vals: [] },
-                { key: 'keterampilan', label: 'Keterampilan', weight: weightConfig.pk7030.keterampilan, vals: [] }
-            ]
-            : [
-                { key: 'formatif', label: 'Formatif', weight: weightConfig.kurmer.formatif, vals: [] },
-                { key: 'sumatif', label: 'Sumatif', weight: weightConfig.kurmer.sumatif, vals: [] },
-                { key: 'sts', label: 'STS / PTS', weight: weightConfig.kurmer.sts, vals: [] },
-                { key: 'sas', label: 'SAS / PAS', weight: weightConfig.kurmer.sas, vals: [] }
-            ];
-
-        const bucketMap = new Map(buckets.map(b => [b.key, b]));
         items.forEach(it => {
-            const cat = classifyCategory(it.entry);
-            const targetKey = weightConfig.mode === 'pk7030' ? cat.pkCat : cat.kurmerCat;
-            const b = bucketMap.get(targetKey);
+            const k = getEntryActiveCategoryKey(it.entry, weightConfig);
+            const b = bucketMap.get(k);
             if (b) b.vals.push(it.nilai);
         });
 
@@ -698,99 +803,451 @@
         let activeWeightTotal = 0;
         const breakdown = [];
 
-        buckets.forEach(b => {
-            if (b.vals.length === 0 || b.weight <= 0) {
-                breakdown.push({ label: b.label, weight: b.weight, count: b.vals.length, avg: null, contrib: 0 });
+        catDefs.forEach(d => {
+            const b = bucketMap.get(d.key);
+            if (!b || b.vals.length === 0) {
+                breakdown.push({ ...d, count: 0, avg: null, exactAvg: null, contrib: 0 });
                 return;
             }
-            const avg = Math.round((b.vals.reduce((a, c) => a + c, 0) / b.vals.length) * 10) / 10;
-            weightedSum += avg * b.weight;
-            activeWeightTotal += b.weight;
-            breakdown.push({ label: b.label, weight: b.weight, count: b.vals.length, avg, contrib: avg * b.weight });
+            const exactAvg = Math.round((b.vals.reduce((a, c) => a + c, 0) / b.vals.length) * 10) / 10;
+            const avg = Math.round(exactAvg);
+            if (b.weight > 0) {
+                weightedSum += exactAvg * b.weight;
+                activeWeightTotal += b.weight;
+            }
+            breakdown.push({ ...d, count: b.vals.length, avg, exactAvg, contrib: exactAvg * b.weight });
         });
 
         const finalValue = activeWeightTotal > 0
             ? Math.round((weightedSum / activeWeightTotal) * 10) / 10
             : simpleAvg;
 
-        return { finalValue, simpleAvg, breakdown, activeWeightTotal, mode: weightConfig.mode };
+        return { finalValue, simpleAvg, activeWeightTotal, mode: weightConfig.mode, breakdown };
     }
 
-    function buildMatrixAnalytics(students, ledger, weightConfig) {
-        const entries = (ledger.entries || []).filter(e => {
-            if (state.filterSource !== 'all' && e.sourceType !== state.filterSource) return false;
-            if (state.filterMapel !== 'all' && e.mapel !== state.filterMapel) return false;
-            return true;
+    function buildTerpaduAnalytics(students, ledger, weightConfig) {
+        const allEntries = ledger.entries || [];
+        const srcFilteredEntries = state.filterSource === 'all'
+            ? allEntries
+            : allEntries.filter(e => e.sourceType === state.filterSource);
+
+        // Daftar mapel yang ada nilainya + urutan rapi
+        const mapelCounts = new Map();
+        srcFilteredEntries.forEach(e => {
+            if (!e.mapel) return;
+            mapelCounts.set(e.mapel, (mapelCounts.get(e.mapel) || 0) + 1);
+        });
+        const recordedMapels = Array.from(mapelCounts.keys()).sort();
+
+        if (!state.selectedMapel || (recordedMapels.length > 0 && !recordedMapels.includes(state.selectedMapel))) {
+            state.selectedMapel = recordedMapels[0] || DEFAULT_MAPELS[0];
+        }
+        const activeMapel = state.selectedMapel;
+
+        // Daftar bulan unik untuk filter Tab Sesi
+        const months = Array.from(new Set(
+            allEntries.map(e => String(e.tanggalAsesmen || '').slice(0, 7)).filter(m => /^\d{4}-\d{2}$/.test(m))
+        )).sort((a, b) => b.localeCompare(a));
+
+        // 1. Data Mode 1 (Fokus Per Mapel — Kolom Tetap sesuai Skema Bobot!)
+        const activeMapelEntries = srcFilteredEntries.filter(e => e.mapel === activeMapel);
+        const activeMapelKktp = activeMapelEntries.length > 0 ? (Number(activeMapelEntries[0].kktpAmbang) || 75) : 75;
+        const catDefs = getActiveCategoryDefs(weightConfig);
+
+        const mode1Rows = students.map(sw => {
+            const items = [];
+            activeMapelEntries.forEach(e => {
+                const g = e.grades?.[sw.id];
+                const val = computeEffectiveScore(g, e.kktpAmbang, weightConfig.policy);
+                if (val !== null) items.push({ entry: e, gradeObj: g, nilai: val });
+            });
+            const calc = computeWeightedGrade(items, weightConfig);
+            const catMap = {};
+            calc.breakdown.forEach(b => { catMap[b.key] = b; });
+            return { student: sw, items, calc, catMap, kktp: activeMapelKktp };
         });
 
-        const allMapels = Array.from(new Set((ledger.entries || []).map(e => e.mapel).filter(Boolean))).sort();
-        const visibleMapels = state.filterMapel === 'all'
-            ? (allMapels.length > 0 ? allMapels : [])
-            : [state.filterMapel];
-
-        const rows = students.map(sw => {
-            const byMapel = {};
+        // 2. Data Mode 2 (Leger Ringkas Semua Mapel)
+        const legerRows = students.map(sw => {
+            const mapelStats = {};
             const allItems = [];
+            recordedMapels.forEach(m => { mapelStats[m] = []; });
 
-            visibleMapels.forEach(m => { byMapel[m] = []; });
-
-            entries.forEach(e => {
+            srcFilteredEntries.forEach(e => {
                 const g = e.grades?.[sw.id];
                 const val = computeEffectiveScore(g, e.kktpAmbang, weightConfig.policy);
                 if (val === null) return;
                 const rec = { entry: e, gradeObj: g, nilai: val };
                 allItems.push(rec);
-                if (!byMapel[e.mapel]) byMapel[e.mapel] = [];
-                byMapel[e.mapel].push(rec);
+                if (!mapelStats[e.mapel]) mapelStats[e.mapel] = [];
+                mapelStats[e.mapel].push(rec);
             });
 
-            const mapelStats = {};
-            visibleMapels.forEach(m => {
-                const list = byMapel[m] || [];
+            const summaryByMapel = {};
+            const perMapelFinals = [];
+            recordedMapels.forEach(m => {
+                const list = mapelStats[m] || [];
                 if (list.length === 0) {
-                    mapelStats[m] = { count: 0, avg: null, exactAvg: null, kktp: 75, weighted: null };
+                    summaryByMapel[m] = { count: 0, avg: null, exactAvg: null, kktp: 75 };
                 } else {
-                    const sum = list.reduce((s, x) => s + x.nilai, 0);
-                    const exactAvg = Math.round((sum / list.length) * 10) / 10;
-                    const wCalc = computeWeightedGrade(list, weightConfig);
+                    const calcM = computeWeightedGrade(list, weightConfig);
                     const kktp = Number(list[0].entry?.kktpAmbang) || 75;
-                    mapelStats[m] = {
+                    summaryByMapel[m] = {
                         count: list.length,
-                        avg: Math.round(exactAvg),
-                        exactAvg,
-                        kktp,
-                        weighted: wCalc.finalValue,
-                        items: list
+                        avg: Math.round(calcM.simpleAvg),
+                        exactAvg: calcM.simpleAvg,
+                        weighted: calcM.finalValue,
+                        kktp
                     };
+                    if (calcM.finalValue !== null) perMapelFinals.push(calcM.finalValue);
                 }
             });
 
-            const finalCalc = computeWeightedGrade(allItems, weightConfig);
-            return {
-                student: sw,
-                mapelStats,
-                allItems,
-                finalCalc
-            };
+            const overallFinal = perMapelFinals.length > 0
+                ? Math.round((perMapelFinals.reduce((a, b) => a + b, 0) / perMapelFinals.length) * 10) / 10
+                : null;
+
+            return { student: sw, summaryByMapel, overallFinal, totalItems: allItems.length };
         });
 
-        // Hitung statistik kelas
-        const validFinals = rows.map(r => r.finalCalc.finalValue).filter(v => v !== null);
-        const classAvg = validFinals.length > 0
-            ? Math.round((validFinals.reduce((a, b) => a + b, 0) / validFinals.length) * 10) / 10
-            : 0;
-        const manualCnt = (ledger.entries || []).filter(e => e.sourceType === 'manual').length;
-        const onlineCnt = (ledger.entries || []).filter(e => e.sourceType === 'online').length;
+        // 3. Data Tab Sesi Vertikal (Filter Bulan + Mapel + Sumber)
+        const sesiEntries = srcFilteredEntries.filter(e => {
+            if (state.filterMonth !== 'all' && String(e.tanggalAsesmen || '').slice(0, 7) !== state.filterMonth) return false;
+            if (state.filterSesiMapel !== 'all' && e.mapel !== state.filterSesiMapel) return false;
+            return true;
+        });
 
-        return { allMapels, visibleMapels, entries, rows, classAvg, manualCnt, onlineCnt };
+        // KPI Kelas (ikuti Mode 1 mapel aktif jika ada, atau keseluruhan)
+        const m1Finals = mode1Rows.map(r => r.calc.finalValue).filter(v => v !== null);
+        const activeMapelAvg = m1Finals.length > 0
+            ? Math.round((m1Finals.reduce((a, b) => a + b, 0) / m1Finals.length) * 10) / 10
+            : 0;
+        const tuntasCount = m1Finals.filter(v => v >= activeMapelKktp).length;
+        const manualCnt = allEntries.filter(e => e.sourceType === 'manual').length;
+        const onlineCnt = allEntries.filter(e => e.sourceType === 'online').length;
+
+        return {
+            recordedMapels,
+            mapelCounts,
+            activeMapel,
+            activeMapelEntries,
+            activeMapelKktp,
+            activeMapelAvg,
+            tuntasCount,
+            filledM1Count: m1Finals.length,
+            catDefs,
+            mode1Rows,
+            legerRows,
+            months,
+            sesiEntries,
+            manualCnt,
+            onlineCnt,
+            totalAllSessions: allEntries.length
+        };
     }
 
     // =========================================================
-    // 5. RENDER WORKSPACE UTAMA & PANEL RINGKAS DI ANALISIS NILAI
+    // 5. RENDER WORKSPACE TUNGGAL REKAP PENILAIAN AKADEMIK
     // =========================================================
-    function buildWorkspaceHTML(ctx, ledger, weightConfig, analytics, compactMode = false) {
+    function buildMode1TableHTML(cid, an) {
+        const { activeMapel, activeMapelEntries, catDefs, mode1Rows, recordedMapels, mapelCounts } = an;
+        const encMapel = encodeURIComponent(activeMapel);
+
+        const mapelBarHtml = `
+            <div class="rt95-mapel-bar">
+                <span style="font-size:0.74rem; font-weight:800; color:#475569;">📚 Pilih Mapel:</span>
+                ${recordedMapels.length === 0 ? `
+                    <span class="ks-group-chip">Belum ada mapel tersimpan</span>
+                ` : recordedMapels.map(m => `
+                    <button type="button" class="rt95-mapel-pill ${m === activeMapel ? 'active' : ''}"
+                        onclick="window.rt95SelectActiveMapel('${encodeURIComponent(m)}')">
+                        <span>${esc(m)}</span>
+                        <em>${mapelCounts.get(m) || 0}</em>
+                    </button>
+                `).join('')}
+            </div>
+        `;
+
+        if (activeMapelEntries.length === 0) {
+            return `
+                ${mapelBarHtml}
+                <div class="ks-pf-empty-box" style="padding:28px; text-align:center;">
+                    <div style="font-size:1.7rem; margin-bottom:6px;">📝</div>
+                    <strong>Belum ada rekapan nilai untuk ${esc(activeMapel)}.</strong>
+                    <p style="margin:6px 0 14px; font-size:0.81rem; color:#64748b;">
+                        Klik <strong>✍️ + Tambah Rekap Manual</strong> (bebas pilih tanggal mundur misal 1 Desember) atau terbitkan <strong>💻 Asesmen Online</strong> dari Bank Soal.
+                    </p>
+                    <button type="button" class="ks-btn-primary" onclick="window.rt95OpenManualModal('${esc(cid)}', '', '${esc(activeMapel)}')">
+                        ✍️ + Input Nilai Manual ${esc(activeMapel)}
+                    </button>
+                </div>
+            `;
+        }
+
+        return `
+            ${mapelBarHtml}
+            <div class="rt95-matrix-wrap">
+                <table class="rt95-table">
+                    <thead>
+                        <tr>
+                            <th style="width:40px; text-align:center;">No</th>
+                            <th class="col-sticky-left">Nama Siswa</th>
+                            ${catDefs.map(d => `
+                                <th class="rt95-col-fixed-score">
+                                    <div>${esc(d.shortLabel)}</div>
+                                    <small style="font-weight:600; color:#64748b;">Bobot ${d.weight}%</small>
+                                </th>
+                            `).join('')}
+                            <th class="col-sticky-right" style="text-align:center;">
+                                <div>Nilai Akhir</div>
+                                <small style="font-weight:600; color:#4338ca;">Klik Rincian</small>
+                            </th>
+                            <th style="width:118px; text-align:center;">Status KKTP</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${mode1Rows.map((r, idx) => {
+                            const fv = r.calc.finalValue;
+                            const isTuntas = fv !== null && fv >= r.kktp;
+                            return `
+                                <tr>
+                                    <td style="text-align:center; color:#64748b;">${idx + 1}</td>
+                                    <td class="col-sticky-left">
+                                        <strong>${esc(r.student.nama)}</strong>
+                                        ${r.student.nisn ? `<small style="display:block; color:#64748b; font-size:0.68rem;">NISN: ${esc(r.student.nisn)}</small>` : ''}
+                                    </td>
+                                    ${catDefs.map(d => {
+                                        const cell = r.catMap[d.key];
+                                        if (!cell || cell.count === 0) {
+                                            return `
+                                                <td class="rt95-col-fixed-score">
+                                                    <button type="button" class="rt95-score-btn is-empty"
+                                                        title="Belum ada nilai ${esc(d.label)} pada ${esc(activeMapel)} — Klik untuk melihat riwayat mapel"
+                                                        onclick="window.rt95OpenHistoryModal('${esc(cid)}', '${esc(r.student.id)}', '${encMapel}', '${esc(d.key)}')">
+                                                        <strong>—</strong>
+                                                    </button>
+                                                </td>
+                                            `;
+                                        }
+                                        const tone = cell.exactAvg >= r.kktp ? 'is-tuntas' : 'is-bimbing';
+                                        return `
+                                            <td class="rt95-col-fixed-score">
+                                                <button type="button" class="rt95-score-btn ${tone}"
+                                                    title="${esc(d.label)} (${esc(activeMapel)}): rata-rata ${cell.exactAvg} dari ${cell.count} penilaian — Klik untuk melihat riwayat"
+                                                    onclick="window.rt95OpenHistoryModal('${esc(cid)}', '${esc(r.student.id)}', '${encMapel}', '${esc(d.key)}')">
+                                                    <strong>${cell.avg}</strong>
+                                                    <small>${cell.count} nilai</small>
+                                                </button>
+                                            </td>
+                                        `;
+                                    }).join('')}
+                                    <td class="col-sticky-right" style="text-align:center;">
+                                        ${fv === null ? `<span style="color:#94a3b8;">—</span>` : `
+                                            <button type="button" class="rt95-final-btn"
+                                                title="Nilai Akhir ${esc(activeMapel)}: ${fv} — Klik untuk melihat rumus bobot"
+                                                onclick="window.rt95OpenFinalBreakdownModal('${esc(cid)}', '${esc(r.student.id)}', '${encMapel}')">
+                                                <strong>${Math.round(fv)}</strong>
+                                                <small>${fv}</small>
+                                            </button>
+                                        `}
+                                    </td>
+                                    <td style="text-align:center;">
+                                        ${fv === null
+                                            ? `<span style="color:#94a3b8; font-size:0.74rem;">Belum ada</span>`
+                                            : (isTuntas
+                                                ? `<span class="al82-pill-final">🟢 Tuntas</span>`
+                                                : `<span class="al82-pill-danger">🔴 Bimbingan</span>`)}
+                                    </td>
+                                </tr>
+                            `;
+                        }).join('')}
+                    </tbody>
+                </table>
+            </div>
+        `;
+    }
+
+    function buildMode2LegerHTML(cid, an) {
+        const { recordedMapels, legerRows } = an;
+        if (recordedMapels.length === 0) {
+            return `
+                <div class="ks-pf-empty-box" style="padding:26px; text-align:center;">
+                    Belum ada nilai mata pelajaran tercatat untuk ditampilkan pada Leger Ringkas.
+                </div>
+            `;
+        }
+
+        return `
+            <div style="font-size:0.75rem; color:#475569; margin-bottom:8px;">
+                💡 Arahkan kursor ke kode mapel untuk nama lengkap. <strong>Klik angka rata-rata</strong> di sel mana pun untuk membuka riwayat penilaian penyusunnya.
+            </div>
+            <div class="rt95-matrix-wrap">
+                <table class="rt95-table">
+                    <thead>
+                        <tr>
+                            <th style="width:40px; text-align:center;">No</th>
+                            <th class="col-sticky-left">Nama Siswa</th>
+                            ${recordedMapels.map(m => `
+                                <th class="rt95-col-fixed-score" title="${esc(m)}">
+                                    <div>${esc(getMapelShortCode(m))}</div>
+                                    <small style="font-weight:600; color:#64748b;">Rata-rata</small>
+                                </th>
+                            `).join('')}
+                            <th class="col-sticky-right" style="text-align:center;">
+                                <div>Rata Akhir</div>
+                                <small style="font-weight:600; color:#4338ca;">Semua Mapel</small>
+                            </th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${legerRows.map((r, idx) => `
+                            <tr>
+                                <td style="text-align:center; color:#64748b;">${idx + 1}</td>
+                                <td class="col-sticky-left"><strong>${esc(r.student.nama)}</strong></td>
+                                ${recordedMapels.map(m => {
+                                    const st = r.summaryByMapel[m];
+                                    const encM = encodeURIComponent(m);
+                                    if (!st || st.count === 0) {
+                                        return `
+                                            <td class="rt95-col-fixed-score">
+                                                <button type="button" class="rt95-score-btn is-empty"
+                                                    onclick="window.rt95OpenHistoryModal('${esc(cid)}', '${esc(r.student.id)}', '${encM}', 'all')">
+                                                    <strong>—</strong>
+                                                </button>
+                                            </td>
+                                        `;
+                                    }
+                                    const tone = st.exactAvg >= st.kktp ? 'is-tuntas' : 'is-bimbing';
+                                    return `
+                                        <td class="rt95-col-fixed-score">
+                                            <button type="button" class="rt95-score-btn ${tone}"
+                                                title="${esc(m)}: rata-rata ${st.exactAvg} dari ${st.count} penilaian — Klik riwayat"
+                                                onclick="window.rt95OpenHistoryModal('${esc(cid)}', '${esc(r.student.id)}', '${encM}', 'all')">
+                                                <strong>${st.avg}</strong>
+                                                <small>${st.count} nilai</small>
+                                            </button>
+                                        </td>
+                                    `;
+                                }).join('')}
+                                <td class="col-sticky-right" style="text-align:center;">
+                                    ${r.overallFinal === null ? `<span style="color:#94a3b8;">—</span>` : `
+                                        <button type="button" class="rt95-final-btn"
+                                            title="Klik rincian Nilai Akhir semua mapel"
+                                            onclick="window.rt95OpenFinalBreakdownModal('${esc(cid)}', '${esc(r.student.id)}', '')">
+                                            <strong>${Math.round(r.overallFinal)}</strong>
+                                            <small>${r.overallFinal}</small>
+                                        </button>
+                                    `}
+                                </td>
+                            </tr>
+                        `).join('')}
+                    </tbody>
+                </table>
+            </div>
+        `;
+    }
+
+    function buildSesiVerticalTableHTML(ctx, an, weightConfig) {
+        const cid = ctx.activeClass.id;
+        const { sesiEntries, months, recordedMapels } = an;
+
+        return `
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:10px;">
+                <select class="form-control" style="width:auto; padding:5px 10px; font-size:0.78rem;"
+                    onchange="window.rt95SetFilterMonth(this.value)">
+                    <option value="all" ${state.filterMonth === 'all' ? 'selected' : ''}>📅 Semua Bulan</option>
+                    ${months.map(m => `<option value="${esc(m)}" ${state.filterMonth === m ? 'selected' : ''}>${esc(formatMonthId(m))}</option>`).join('')}
+                </select>
+                <select class="form-control" style="width:auto; padding:5px 10px; font-size:0.78rem;"
+                    onchange="window.rt95SetFilterSesiMapel(this.value)">
+                    <option value="all" ${state.filterSesiMapel === 'all' ? 'selected' : ''}>📚 Semua Mapel</option>
+                    ${recordedMapels.map(m => `<option value="${esc(m)}" ${state.filterSesiMapel === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}
+                </select>
+                <span style="font-size:0.75rem; color:#64748b;">Menampilkan <strong>${sesiEntries.length}</strong> sesi penilaian.</span>
+            </div>
+
+            ${sesiEntries.length === 0 ? `
+                <div class="ks-pf-empty-box" style="padding:24px; text-align:center;">
+                    Tidak ada sesi penilaian yang sesuai filter bulan/mapel saat ini.
+                </div>
+            ` : `
+                <div class="rt95-matrix-wrap">
+                    <table class="rt95-table">
+                        <thead>
+                            <tr>
+                                <th style="width:112px;">Tanggal</th>
+                                <th style="width:105px;">Sumber</th>
+                                <th style="width:145px;">Mata Pelajaran</th>
+                                <th>Judul Penilaian / TP</th>
+                                <th style="width:105px; text-align:center;">Kategori</th>
+                                <th style="width:108px; text-align:center;">Terisi / Rata</th>
+                                ${!ctx.isReadOnly ? `<th style="width:175px; text-align:center;">Aksi</th>` : ''}
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${sesiEntries.map(e => {
+                                const isMan = e.sourceType === 'manual';
+                                const vals = ctx.students
+                                    .map(sw => computeEffectiveScore(e.grades?.[sw.id], e.kktpAmbang, weightConfig.policy))
+                                    .filter(v => v !== null);
+                                const avgSesi = vals.length > 0 ? Math.round((vals.reduce((a, b) => a + b, 0) / vals.length) * 10) / 10 : '-';
+                                return `
+                                    <tr>
+                                        <td><strong>${esc(formatTanggalId(e.tanggalAsesmen))}</strong></td>
+                                        <td>
+                                            <span class="rt95-src-badge ${isMan ? 'is-manual' : 'is-online'}">
+                                                ${isMan ? '✍️ Manual' : '💻 Online'}
+                                            </span>
+                                        </td>
+                                        <td><strong>${esc(e.mapel)}</strong></td>
+                                        <td>
+                                            <div>${esc(e.judul)}</div>
+                                            <small style="color:#64748b;">KKTP: ${e.kktpAmbang || 75} • Ranah: ${esc(e.ranah || 'pengetahuan')}</small>
+                                        </td>
+                                        <td style="text-align:center;">
+                                            <span class="ks-group-chip">${esc(String(e.jenis || 'formatif').toUpperCase())}</span>
+                                        </td>
+                                        <td style="text-align:center;">
+                                            <strong>${avgSesi}</strong>
+                                            <small style="display:block; color:#64748b; font-size:0.68rem;">${vals.length}/${ctx.students.length} siswa</small>
+                                        </td>
+                                        ${!ctx.isReadOnly ? `
+                                            <td style="text-align:center; white-space:nowrap;">
+                                                ${isMan ? `
+                                                    <button type="button" class="btn-sm btn-soft-primary"
+                                                        onclick="window.rt95OpenManualModal('${esc(cid)}', '${esc(e.id)}')">
+                                                        ✏️ Edit
+                                                    </button>
+                                                    <button type="button" class="btn-sm btn-soft-neutral" style="color:#b91c1c;"
+                                                        onclick="window.rt95DeleteManualEntry('${esc(cid)}', '${esc(e.id)}')">
+                                                        🗑️
+                                                    </button>
+                                                ` : `
+                                                    <button type="button" class="btn-sm btn-soft-primary"
+                                                        onclick="window.rt95PromptChangeEntryDate('${esc(cid)}', '${esc(e.id)}')">
+                                                        🗓️ Tanggal
+                                                    </button>
+                                                    ${e.sourcePaketId ? `
+                                                        <button type="button" class="btn-sm btn-soft-neutral"
+                                                            onclick="navigateTo('/guru/analisis-nilai/${encodeURIComponent(e.sourcePaketId)}')">
+                                                            🔍 Bedah
+                                                        </button>
+                                                    ` : ''}
+                                                `}
+                                            </td>
+                                        ` : ''}
+                                    </tr>
+                                `;
+                            }).join('')}
+                        </tbody>
+                    </table>
+                </div>
+            `}
+        `;
+    }
+
+    function buildWorkspaceHTML(ctx, weightConfig, an) {
         const { allowedClasses, activeClass, isReadOnly } = ctx;
-        const { allMapels, visibleMapels, entries, rows, classAvg, manualCnt, onlineCnt } = analytics;
         const cid = activeClass.id;
         const modeLabel = weightConfig.mode === 'pk7030'
             ? `Pengetahuan ${weightConfig.pk7030.pengetahuan}% • Keterampilan ${weightConfig.pk7030.keterampilan}%`
@@ -801,29 +1258,28 @@
                 <div class="rt95-head">
                     <div>
                         <div class="ks-pf-title-row">
-                            <span class="shortcut-tag" style="background:#dbeafe; color:#1d4ed8;">REKAP PENILAIAN TERPADU</span>
-                            <span class="ks-group-chip">⚖️ Bobot Aktif: ${esc(modeLabel)}</span>
+                            <span class="shortcut-tag" style="background:#dbeafe; color:#1d4ed8;">REKAP PENILAIAN AKADEMIK TERPADU</span>
+                            <span class="ks-group-chip">⚖️ ${esc(modeLabel)}</span>
                         </div>
-                        <h2>📊 Rata-Rata Mata Pelajaran & Nilai Akhir — ${esc(activeClass.namaKelas)}</h2>
+                        <h2>📊 Rekap Penilaian Akademik — ${esc(activeClass.namaKelas)}</h2>
                         <small style="color:#475569;">
-                            Gabungan otomatis <strong>✍️ Rekap Manual</strong> (bebas pilih tanggal) & <strong>💻 Asesmen Online</strong>.
-                            <strong>Klik angka rata-rata</strong> siswa untuk membuka riwayat penilaian penyusunnya.
+                            Kolom tabel selalu rapi meski puluhan penilaian masuk. <strong>Klik angka nilai</strong> untuk melihat riwayat penilaian manual & online penyusunnya.
                         </small>
                     </div>
 
                     <div class="rt95-head-actions">
                         ${!isReadOnly ? `
                             <button type="button" class="ks-btn-primary" style="padding:8px 14px; font-size:0.81rem;"
-                                onclick="window.rt95OpenManualModal('${esc(cid)}', '')">
+                                onclick="window.rt95OpenManualModal('${esc(cid)}', '', '${esc(an.activeMapel)}')">
                                 ✍️ + Tambah Rekap Manual
                             </button>
                             <button type="button" class="btn-sm btn-soft-primary"
                                 onclick="navigateTo('/guru/bank-soal')">
-                                💻 Asesmen Online (Bank Soal)
+                                💻 Asesmen Online
                             </button>
                             <button type="button" class="btn-sm btn-soft-neutral"
                                 onclick="window.rt95OpenWeightModal('${esc(cid)}')">
-                                ⚖️ Atur Bobot Nilai Akhir
+                                ⚖️ Atur Bobot
                             </button>
                         ` : ''}
                         <button type="button" class="btn-sm btn-soft-neutral"
@@ -836,37 +1292,41 @@
                 <!-- KPI RINGKAS -->
                 <div class="rt95-kpi-strip">
                     <div class="rt95-kpi">
-                        <span>Total Sesi Penilaian</span>
-                        <strong>${(ledger.entries || []).length} Sesi</strong>
-                        <small>✍️ ${manualCnt} Manual • 💻 ${onlineCnt} Online</small>
+                        <span>Total Sesi Kelas</span>
+                        <strong>${an.totalAllSessions} Sesi</strong>
+                        <small>✍️ ${an.manualCnt} Manual • 💻 ${an.onlineCnt} Online</small>
                     </div>
                     <div class="rt95-kpi">
-                        <span>Mata Pelajaran Tercatat</span>
-                        <strong>${allMapels.length} Mapel</strong>
-                        <small>${ctx.students.length} siswa terdaftar</small>
+                        <span>Rata-Rata ${esc(getMapelShortCode(an.activeMapel))}</span>
+                        <strong>${an.activeMapelAvg || '—'}</strong>
+                        <small>${an.activeMapelEntries.length} sesi pada ${esc(an.activeMapel)}</small>
                     </div>
                     <div class="rt95-kpi">
-                        <span>Rata-Rata Nilai Akhir Kelas</span>
-                        <strong>${classAvg || '—'}</strong>
-                        <small>Berdasarkan bobot aktif</small>
+                        <span>Ketuntasan ${esc(getMapelShortCode(an.activeMapel))}</span>
+                        <strong>${an.filledM1Count > 0 ? `${an.tuntasCount}/${an.filledM1Count} Siswa` : '—'}</strong>
+                        <small>Ambang KKTP ≥ ${an.activeMapelKktp}</small>
                     </div>
                     <div class="rt95-kpi">
-                        <span>Skema Nilai Akhir</span>
-                        <strong style="font-size:0.9rem;">${weightConfig.mode === 'pk7030' ? '70/30 (P & K)' : 'Kurmer (4 Bobot)'}</strong>
-                        <small>Kebijakan Remedial: ${weightConfig.policy.toUpperCase()}</small>
+                        <span>Skema Bobot Aktif</span>
+                        <strong style="font-size:0.88rem;">${weightConfig.mode === 'pk7030' ? '70% P / 30% K' : 'Kurmer (4 Bobot)'}</strong>
+                        <small>Remedial: ${weightConfig.policy.toUpperCase()}</small>
                     </div>
                 </div>
 
-                <!-- TOOLBAR TAB & FILTER -->
+                <!-- TOOLBAR MODE TAMPILAN & FILTER -->
                 <div class="rt95-toolbar">
                     <div class="rt95-tabs">
-                        <button type="button" class="rt95-tab ${state.activeViewTab === 'matriks' ? 'active' : ''}"
-                            onclick="window.rt95SetViewTab('matriks')">
-                            📊 Matriks Rata-Rata & Nilai Akhir
+                        <button type="button" class="rt95-tab ${state.activeViewTab === 'mapel' ? 'active' : ''}"
+                            onclick="window.rt95SetViewTab('mapel')">
+                            🎯 Fokus Per Mapel (Kolom Tetap)
+                        </button>
+                        <button type="button" class="rt95-tab ${state.activeViewTab === 'leger' ? 'active' : ''}"
+                            onclick="window.rt95SetViewTab('leger')">
+                            📋 Leger Semua Mapel (${an.recordedMapels.length})
                         </button>
                         <button type="button" class="rt95-tab ${state.activeViewTab === 'sesi' ? 'active' : ''}"
                             onclick="window.rt95SetViewTab('sesi')">
-                            📅 Daftar Sesi & Atur Tanggal (${entries.length})
+                            📅 Daftar Sesi & Tanggal (${an.totalAllSessions})
                         </button>
                     </div>
 
@@ -876,167 +1336,23 @@
                                 ${allowedClasses.map(cl => `<option value="${esc(cl.id)}" ${String(cl.id) === String(cid) ? 'selected' : ''}>${esc(cl.namaKelas)}</option>`).join('')}
                             </select>
                         ` : ''}
-                        <select onchange="window.rt95SetFilterMapel(this.value)" title="Filter Mata Pelajaran">
-                            <option value="all" ${state.filterMapel === 'all' ? 'selected' : ''}>Semua Mapel (${allMapels.length})</option>
-                            ${allMapels.map(m => `<option value="${esc(m)}" ${state.filterMapel === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}
-                        </select>
                         <select onchange="window.rt95SetFilterSource(this.value)" title="Filter Sumber Penilaian">
-                            <option value="all" ${state.filterSource === 'all' ? 'selected' : ''}>Semua Sumber</option>
+                            <option value="all" ${state.filterSource === 'all' ? 'selected' : ''}>Semua Sumber (Manual & Online)</option>
                             <option value="manual" ${state.filterSource === 'manual' ? 'selected' : ''}>✍️ Manual Saja</option>
                             <option value="online" ${state.filterSource === 'online' ? 'selected' : ''}>💻 Online CBT Saja</option>
                         </select>
                     </div>
                 </div>
 
-                <!-- ISI TAB 1: MATRIKS RATA-RATA MAPEL & NILAI AKHIR -->
-                ${state.activeViewTab === 'matriks' ? (
-                    visibleMapels.length === 0 ? `
-                        <div class="ks-pf-empty-box" style="padding:28px; text-align:center;">
-                            <div style="font-size:1.8rem; margin-bottom:6px;">📝</div>
-                            <strong>Belum ada rekapan nilai untuk kelas ini.</strong>
-                            <p style="margin:6px 0 14px; font-size:0.82rem; color:#64748b;">
-                                Mulai dengan klik <strong>✍️ + Tambah Rekap Manual</strong> (Anda bebas memilih tanggal mundur misal 1 Desember) atau terbitkan <strong>💻 Asesmen Online</strong> dari Bank Soal.
-                            </p>
-                            ${!isReadOnly ? `
-                                <button type="button" class="ks-btn-primary" onclick="window.rt95OpenManualModal('${esc(cid)}', '')">
-                                    ✍️ + Input Rekap Nilai Manual Pertama
-                                </button>
-                            ` : ''}
-                        </div>
-                    ` : `
-                        <div class="rt95-matrix-wrap">
-                            <table class="rt95-table">
-                                <thead>
-                                    <tr>
-                                        <th style="width:40px; text-align:center;">No</th>
-                                        <th class="col-sticky">Nama Siswa</th>
-                                        ${visibleMapels.map(m => `
-                                            <th style="text-align:center;">
-                                                <div>${esc(m)}</div>
-                                                <small style="font-weight:600; color:#64748b;">Rata-rata (Klik)</small>
-                                            </th>
-                                        `).join('')}
-                                        <th style="text-align:center; background:#e0e7ff; color:#312e81;">
-                                            <div>Nilai Akhir</div>
-                                            <small style="font-weight:600; color:#4338ca;">Berbobot (Klik)</small>
-                                        </th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    ${rows.map((r, idx) => {
-                                        const fv = r.finalCalc.finalValue;
-                                        return `
-                                            <tr>
-                                                <td style="text-align:center; color:#64748b;">${idx + 1}</td>
-                                                <td class="col-sticky">
-                                                    <strong>${esc(r.student.nama)}</strong>
-                                                    ${r.student.nisn ? `<small style="display:block; color:#64748b; font-size:0.68rem;">NISN: ${esc(r.student.nisn)}</small>` : ''}
-                                                </td>
-                                                ${visibleMapels.map(m => {
-                                                    const st = r.mapelStats[m];
-                                                    const encM = encodeURIComponent(m);
-                                                    if (!st || st.count === 0) {
-                                                        return `
-                                                            <td style="text-align:center;">
-                                                                <button type="button" class="rt95-score-btn is-empty"
-                                                                    title="Belum ada nilai ${esc(m)} — Klik untuk melihat / menambah"
-                                                                    onclick="window.rt95OpenHistoryModal('${esc(cid)}', '${esc(r.student.id)}', '${encM}')">
-                                                                    <strong>—</strong>
-                                                                </button>
-                                                            </td>
-                                                        `;
-                                                    }
-                                                    const tone = st.exactAvg >= st.kktp ? 'is-tuntas' : 'is-bimbing';
-                                                    return `
-                                                        <td style="text-align:center;">
-                                                            <button type="button" class="rt95-score-btn ${tone}"
-                                                                title="Rata-rata ${esc(m)}: ${st.exactAvg} dari ${st.count} penilaian — Klik untuk melihat riwayat"
-                                                                onclick="window.rt95OpenHistoryModal('${esc(cid)}', '${esc(r.student.id)}', '${encM}')">
-                                                                <strong>${st.avg}</strong>
-                                                                <small>${st.count} nilai</small>
-                                                            </button>
-                                                        </td>
-                                                    `;
-                                                }).join('')}
-                                                <td style="text-align:center; background:#f8faff;">
-                                                    ${fv === null ? `<span style="color:#94a3b8;">—</span>` : `
-                                                        <button type="button" class="rt95-final-btn"
-                                                            title="Klik untuk melihat rincian rumus pembobotan Nilai Akhir"
-                                                            onclick="window.rt95OpenFinalBreakdownModal('${esc(cid)}', '${esc(r.student.id)}')">
-                                                            <strong>${Math.round(fv)}</strong>
-                                                            <small>${fv}</small>
-                                                        </button>
-                                                    `}
-                                                </td>
-                                            </tr>
-                                        `;
-                                    }).join('')}
-                                </tbody>
-                            </table>
-                        </div>
-                    `
-                ) : ''}
-
-                <!-- ISI TAB 2: DAFTAR SESI PENILAIAN (UBAH TANGGAL ONLINE & EDIT MANUAL) -->
-                ${state.activeViewTab === 'sesi' ? (
-                    entries.length === 0 ? `
-                        <div class="ks-pf-empty-box" style="padding:24px; text-align:center;">
-                            Tidak ada sesi penilaian yang cocok dengan filter saat ini.
-                        </div>
-                    ` : `
-                        <div class="rt95-sesi-grid">
-                            ${entries.map(e => {
-                                const isMan = e.sourceType === 'manual';
-                                const vals = ctx.students
-                                    .map(sw => computeEffectiveScore(e.grades?.[sw.id], e.kktpAmbang, weightConfig.policy))
-                                    .filter(v => v !== null);
-                                const avgSesi = vals.length > 0 ? Math.round((vals.reduce((a, b) => a + b, 0) / vals.length) * 10) / 10 : '-';
-                                return `
-                                    <article class="rt95-sesi-card ${isMan ? 'is-manual' : 'is-online'}">
-                                        <div style="display:flex; justify-content:space-between; gap:6px; align-items:center; flex-wrap:wrap;">
-                                            <span class="rt95-src-badge ${isMan ? 'is-manual' : 'is-online'}">
-                                                ${isMan ? '✍️ Manual' : '💻 Online CBT'}
-                                            </span>
-                                            <span class="ks-group-chip">📅 ${esc(formatTanggalId(e.tanggalAsesmen))}</span>
-                                        </div>
-                                        <strong style="font-size:0.9rem; color:#0f172a;">${esc(e.judul)}</strong>
-                                        <small style="color:#475569;">
-                                            <strong>${esc(e.mapel)}</strong> • ${esc(String(e.jenis || 'formatif').toUpperCase())} (${esc(e.ranah || 'pengetahuan')})
-                                            • Terisi: <strong>${vals.length}/${ctx.students.length}</strong> • Rata-rata: <strong>${avgSesi}</strong>
-                                        </small>
-                                        ${!isReadOnly ? `
-                                            <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:auto; padding-top:6px; border-top:1px dashed #cbd5e1;">
-                                                ${isMan ? `
-                                                    <button type="button" class="btn-sm btn-soft-primary"
-                                                        onclick="window.rt95OpenManualModal('${esc(cid)}', '${esc(e.id)}')">
-                                                        ✏️ Edit Nilai / Tanggal
-                                                    </button>
-                                                    <button type="button" class="btn-sm btn-soft-neutral" style="color:#b91c1c;"
-                                                        onclick="window.rt95DeleteManualEntry('${esc(cid)}', '${esc(e.id)}')">
-                                                        🗑️ Hapus
-                                                    </button>
-                                                ` : `
-                                                    <button type="button" class="btn-sm btn-soft-primary"
-                                                        onclick="window.rt95PromptChangeEntryDate('${esc(cid)}', '${esc(e.id)}')">
-                                                        🗓️ Ubah Tanggal Sesi
-                                                    </button>
-                                                    ${e.sourcePaketId ? `
-                                                        <button type="button" class="btn-sm btn-soft-neutral"
-                                                            onclick="navigateTo('/guru/analisis-nilai/${encodeURIComponent(e.sourcePaketId)}')">
-                                                            🔍 Bedah di Analisis
-                                                        </button>
-                                                    ` : ''}
-                                                `}
-                                            </div>
-                                        ` : ''}
-                                    </article>
-                                `;
-                            }).join('')}
-                        </div>
-                    `
-                ) : ''}
+                ${state.activeViewTab === 'mapel' ? buildMode1TableHTML(cid, an) : ''}
+                ${state.activeViewTab === 'leger' ? buildMode2LegerHTML(cid, an) : ''}
+                ${state.activeViewTab === 'sesi' ? buildSesiVerticalTableHTML(ctx, an, weightConfig) : ''}
             </div>
         `;
+    }
+
+    function clearHostFlags() {
+        document.querySelectorAll('[data-rt95-host="1"]').forEach(el => el.removeAttribute('data-rt95-host'));
     }
 
     function mountTerpaduWorkspace(force = false) {
@@ -1044,6 +1360,7 @@
         const isRekapRoute = p.startsWith('/guru/rekap-penilaian') || p.startsWith('/guru/rekap-nilai');
         const isAnalisisRoute = p.startsWith('/guru/analisis-nilai');
 
+        if (!isRekapRoute) clearHostFlags();
         if (!isRekapRoute && !isAnalisisRoute) {
             state.lastMountSig = '';
             return;
@@ -1054,21 +1371,22 @@
 
         ensureStyles();
         const { ledger, weightConfig } = loadAndSyncClassLedger(ctx.activeClass.id, ctx.students);
-        const analytics = buildMatrixAnalytics(ctx.students, ledger, weightConfig);
+        const an = buildTerpaduAnalytics(ctx.students, ledger, weightConfig);
 
         const sig = [
             p,
             ctx.activeClass.id,
             state.activeViewTab,
-            state.filterMapel,
+            state.selectedMapel,
+            state.filterMonth,
+            state.filterSesiMapel,
             state.filterSource,
-            state.analisisMatrixOpen ? '1' : '0',
-            (ledger.entries || []).length,
-            analytics.classAvg,
+            an.totalAllSessions,
+            an.activeMapelAvg,
             JSON.stringify(weightConfig)
         ].join('|');
 
-        // A. HALAMAN REKAP PENILAIAN: tampilkan langsung di posisi utama
+        // A. HALAMAN REKAP PENILAIAN AKADEMIK (TAMPILAN TUNGGAL)
         if (isRekapRoute) {
             const target =
                 document.querySelector('#app main.ks-setor-wrap') ||
@@ -1076,6 +1394,8 @@
                 document.querySelector('#app main') ||
                 document.getElementById('app');
             if (!target) return;
+
+            target.setAttribute('data-rt95-host', '1');
 
             let root = document.getElementById('rt95-terpadu-root');
             if (root && !force && state.lastMountSig === sig) return;
@@ -1089,11 +1409,11 @@
                 if (topHdr) topHdr.insertAdjacentElement('afterend', root);
                 else target.prepend(root);
             }
-            root.innerHTML = buildWorkspaceHTML(ctx, ledger, weightConfig, analytics, false);
+            root.innerHTML = buildWorkspaceHTML(ctx, weightConfig, an);
             return;
         }
 
-        // B. HALAMAN ANALISIS NILAI: tampilkan pita ringkas + toggle Matriks Rata-Rata Mapel (Klik 85 -> Riwayat)
+        // B. HALAMAN ANALISIS NILAI (PITA PINTAS RINGKAS, TIDAK DOBEL TABEL)
         if (isAnalisisRoute) {
             const target =
                 document.querySelector('#app .ac90-standby-wrap') ||
@@ -1118,27 +1438,26 @@
             wrap.innerHTML = `
                 <div class="rt95-analisis-banner">
                     <div>
-                        <strong style="font-size:0.86rem; color:#1e3a8a;">
-                            📊 Rekap Rata-Rata Mapel & Nilai Akhir (${analytics.allMapels.length} Mapel • ${analytics.manualCnt} Manual • ${analytics.onlineCnt} Online)
+                        <strong style="font-size:0.85rem; color:#1e3a8a;">
+                            📊 Rekap Akademik Terpadu (${an.recordedMapels.length} Mapel • ✍️ ${an.manualCnt} Manual • 💻 ${an.onlineCnt} Online)
                         </strong>
-                        <small style="display:block; color:#475569; font-size:0.75rem;">
-                            Klik nilai rata-rata mapel siswa (misal 85) untuk membedah riwayat penilaian atau input rekap manual bertanggal mundur.
+                        <small style="display:block; color:#475569; font-size:0.74rem;">
+                            Nilai analisis otomatis mengalir ke Rekap Penilaian Akademik (kolom tetap per mapel & leger).
                         </small>
                     </div>
                     <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
                         ${!ctx.isReadOnly ? `
                             <button type="button" class="btn-sm btn-soft-primary"
-                                onclick="window.rt95OpenManualModal('${esc(ctx.activeClass.id)}', '')">
+                                onclick="window.rt95OpenManualModal('${esc(ctx.activeClass.id)}', '', '')">
                                 ✍️ + Input Manual
                             </button>
                         ` : ''}
                         <button type="button" class="ks-btn-primary" style="padding:6px 12px; font-size:0.78rem;"
-                            onclick="window.rt95ToggleAnalisisMatrix()">
-                            ${state.analisisMatrixOpen ? '▲ Sembunyikan Matriks Rata-Rata' : '▼ Buka Matriks Rata-Rata Mapel'}
+                            onclick="navigateTo('/guru/rekap-penilaian')">
+                            📊 Buka Rekap Penilaian →
                         </button>
                     </div>
                 </div>
-                ${state.analisisMatrixOpen ? `<div style="margin-top:10px;">${buildWorkspaceHTML(ctx, ledger, weightConfig, analytics, true)}</div>` : ''}
             `;
         }
     }
@@ -1174,7 +1493,7 @@
         ]));
 
         const curTanggal = existing?.tanggalAsesmen || todayISO();
-        const curMapel   = existing?.mapel || prefillMapel || mapelSuggestions[0] || 'Bahasa Indonesia';
+        const curMapel   = existing?.mapel || prefillMapel || state.selectedMapel || mapelSuggestions[0] || 'Bahasa Indonesia';
         const curJenis   = existing?.jenis || 'formatif';
         const curRanah   = existing?.ranah || (curJenis === 'keterampilan' ? 'keterampilan' : 'pengetahuan');
         const curJudul   = existing?.judul || '';
@@ -1186,9 +1505,9 @@
                 <div class="modal-box adm-modal-compact" style="max-width:740px;" onclick="event.stopPropagation()">
                     <div class="modal-head">
                         <div>
-                            <span class="shortcut-tag" style="background:#fef3c7; color:#92400e;">✍️ REKAP PENILAIAN MANUAL (FLEKSIBEL TANGGAL)</span>
+                            <span class="shortcut-tag" style="background:#fef3c7; color:#92400e;">✍️ REKAP PENILAIAN MANUAL (BEBAS TANGGAL)</span>
                             <h3>${existing ? '✏️ Edit Rekap Nilai Manual' : '➕ Tambah Rekap Nilai Manual'}</h3>
-                            <p>Anda bebas memilih tanggal mundur (misal 1 Desember) — nilai otomatis tergabung dalam rata-rata mapel & Portal Siswa.</p>
+                            <p>Bebas pilih tanggal mundur (misal 1 Desember) — otomatis tergabung ke rata-rata mapel, Nilai Akhir & Portal Siswa.</p>
                         </div>
                         <button type="button" class="modal-close" onclick="window.rt95CloseModal()">✕</button>
                     </div>
@@ -1217,7 +1536,7 @@
                                 </select>
                             </div>
                             <div class="rt95-form-group">
-                                <label for="rt95-m-ranah">⚖️ Ranah Bobot 70/30</label>
+                                <label for="rt95-m-ranah">⚖️ Ranah (untuk Skema 70/30)</label>
                                 <select id="rt95-m-ranah" class="form-control">
                                     <option value="pengetahuan" ${curRanah === 'pengetahuan' ? 'selected' : ''}>Pengetahuan (70%)</option>
                                     <option value="keterampilan" ${curRanah === 'keterampilan' ? 'selected' : ''}>Keterampilan (30%)</option>
@@ -1234,15 +1553,11 @@
                         </div>
 
                         <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin:8px 0; padding:8px 10px; border-radius:9px; background:#f1f5f9;">
-                            <small style="font-weight:700; color:#334155;">⚡ Isi Cepat Nilai Kosong (Tekan Enter untuk lompat baris):</small>
+                            <small style="font-weight:700; color:#334155;">⚡ Isi Cepat (Tekan Enter untuk pindah siswa):</small>
                             <div style="display:flex; gap:6px; align-items:center;">
                                 <input type="number" id="rt95-batch-val" class="form-control rt95-num-inp" min="0" max="100" placeholder="80">
-                                <button type="button" class="btn-sm btn-soft-primary" onclick="window.rt95BatchFillEmpty()">
-                                    Isi yg Kosong
-                                </button>
-                                <button type="button" class="btn-sm btn-soft-neutral" onclick="window.rt95BatchFillAll()">
-                                    Isi Semua
-                                </button>
+                                <button type="button" class="btn-sm btn-soft-primary" onclick="window.rt95BatchFillEmpty()">Isi yg Kosong</button>
+                                <button type="button" class="btn-sm btn-soft-neutral" onclick="window.rt95BatchFillAll()">Isi Semua</button>
                             </div>
                         </div>
 
@@ -1302,8 +1617,7 @@
 
     window.rt95AutoSyncRanah = function (jenis) {
         const rEl = document.getElementById('rt95-m-ranah');
-        if (!rEl) return;
-        rEl.value = jenis === 'keterampilan' ? 'keterampilan' : 'pengetahuan';
+        if (rEl) rEl.value = jenis === 'keterampilan' ? 'keterampilan' : 'pengetahuan';
     };
 
     window.rt95ScoreKeyNav = function (ev, idx) {
@@ -1388,9 +1702,8 @@
             target.grades = grades;
             target.syncedAt = nowIso;
         } else {
-            const newId = `man_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
             ledger.entries.push({
-                id: newId,
+                id: `man_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
                 sourcePaketId: '',
                 sourceType: 'manual',
                 tanggalAsesmen: tanggal,
@@ -1405,6 +1718,7 @@
             });
         }
 
+        state.selectedMapel = mapel;
         ledger.weightConfig = weightConfig;
         saveClassLedger(classId, ledger);
         window.rt95CloseModal();
@@ -1424,7 +1738,6 @@
         mountTerpaduWorkspace(true);
     };
 
-    // Ubah tanggal sesi asesmen (termasuk sesi Online CBT agar bisa backdate misal ke 1 Desember!)
     window.rt95PromptChangeEntryDate = function (classId, entryId) {
         const students = core().getStudentsForClass(classId) || [];
         const { ledger } = loadAndSyncClassLedger(classId, students);
@@ -1432,13 +1745,13 @@
         if (!entry) return;
 
         const nextDate = prompt(
-            `Ubah tanggal penilaian untuk "${entry.judul}" (${entry.mapel}).\nMasukkan format YYYY-MM-DD (contoh: 2026-12-01):`,
+            `Ubah tanggal penilaian untuk "${entry.judul}" (${entry.mapel}).\nFormat YYYY-MM-DD (contoh: 2026-12-01):`,
             entry.tanggalAsesmen || todayISO()
         );
         if (!nextDate) return;
         const cleanDate = nextDate.trim();
         if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
-            if (typeof showToast === 'function') showToast('Format tanggal tidak valid. Gunakan YYYY-MM-DD (misal 2026-12-01).', 'warning');
+            if (typeof showToast === 'function') showToast('Format tanggal tidak valid. Gunakan YYYY-MM-DD.', 'warning');
             return;
         }
 
@@ -1447,7 +1760,6 @@
         entry.syncedAt = new Date().toISOString();
         saveClassLedger(classId, ledger);
 
-        // Sinkronkan juga ke Paket Analisis Nilai & Tes CBT online agar 100% seragam!
         if (entry.sourcePaketId && core()) {
             const pakets = core().getClassPackages(classId) || [];
             const p = pakets.find(x => x.id === entry.sourcePaketId);
@@ -1475,9 +1787,9 @@
     };
 
     // =========================================================
-    // 7. MODAL 2: RIWAYAT PENILAIAN (KLIK ANGKA RATA-RATA, MISAL 85)
+    // 7. MODAL 2: RIWAYAT PENILAIAN (DENGAN FILTER KATEGORI)
     // =========================================================
-    window.rt95OpenHistoryModal = function (classId, studentId, encodedMapel) {
+    window.rt95OpenHistoryModal = function (classId, studentId, encodedMapel, categoryFilter = 'all') {
         const mapel = decodeURIComponent(encodedMapel || '');
         const ctx = getTeacherContext();
         if (!ctx) return;
@@ -1486,48 +1798,84 @@
         if (!sw) return;
 
         const { ledger, weightConfig } = loadAndSyncClassLedger(classId, students);
+        const catDefs = getActiveCategoryDefs(weightConfig);
         const matchingEntries = (ledger.entries || [])
             .filter(e => e.mapel === mapel)
             .sort((a, b) => String(b.tanggalAsesmen || '').localeCompare(String(a.tanggalAsesmen || '')));
 
-        const items = [];
+        const allMapelItems = [];
         matchingEntries.forEach(e => {
             const g = e.grades?.[sw.id];
             const val = computeEffectiveScore(g, e.kktpAmbang, weightConfig.policy);
-            if (val !== null) items.push({ entry: e, gradeObj: g, nilai: val });
+            if (val !== null) {
+                allMapelItems.push({
+                    entry: e,
+                    gradeObj: g,
+                    nilai: val,
+                    catKey: getEntryActiveCategoryKey(e, weightConfig)
+                });
+            }
         });
 
-        const calc = computeWeightedGrade(items, weightConfig);
-        const sumExpr = items.map(it => it.nilai).join(' + ');
+        const activeFilter = (categoryFilter && categoryFilter !== 'all') ? categoryFilter : 'all';
+        const visibleItems = activeFilter === 'all'
+            ? allMapelItems
+            : allMapelItems.filter(it => it.catKey === activeFilter);
+
+        const activeCatLabel = activeFilter === 'all'
+            ? 'Semua Kategori'
+            : (catDefs.find(d => d.key === activeFilter)?.label || activeFilter.toUpperCase());
+
+        const avgVisible = visibleItems.length > 0
+            ? Math.round((visibleItems.reduce((s, x) => s + x.nilai, 0) / visibleItems.length) * 10) / 10
+            : null;
+        const fullCalc = computeWeightedGrade(allMapelItems, weightConfig);
+        const sumExpr = visibleItems.map(it => it.nilai).join(' + ');
 
         const root = getModalRoot();
         root.innerHTML = `
             <div class="modal-backdrop" onclick="window.rt95CloseModal()">
-                <div class="modal-box adm-modal-compact" style="max-width:680px;" onclick="event.stopPropagation()">
+                <div class="modal-box adm-modal-compact" style="max-width:700px;" onclick="event.stopPropagation()">
                     <div class="modal-head">
                         <div>
                             <span class="shortcut-tag" style="background:#dbeafe; color:#1d4ed8;">RIWAYAT PENILAIAN • ${esc(mapel.toUpperCase())}</span>
-                            <h3>🔎 ${esc(sw.nama)} — Rata-Rata: ${calc.simpleAvg !== null ? Math.round(calc.simpleAvg) : '—'}</h3>
-                            <p>Rincian seluruh penilaian manual & online yang membentuk nilai mata pelajaran ini.</p>
+                            <h3>🔎 ${esc(sw.nama)} — ${esc(activeCatLabel)}: ${avgVisible !== null ? Math.round(avgVisible) : '—'}</h3>
+                            <p>Rincian seluruh penilaian manual & online yang membentuk nilai ini.</p>
                         </div>
                         <button type="button" class="modal-close" onclick="window.rt95CloseModal()">✕</button>
                     </div>
 
                     <div class="adm-modal-scroll" style="display:flex; flex-direction:column; gap:10px;">
-                        ${items.length > 0 ? `
+                        <div class="rt95-mapel-bar" style="margin-bottom:0;">
+                            <button type="button" class="rt95-mapel-pill ${activeFilter === 'all' ? 'active' : ''}"
+                                onclick="window.rt95OpenHistoryModal('${esc(classId)}', '${esc(studentId)}', '${encodeURIComponent(mapel)}', 'all')">
+                                Semua <em>${allMapelItems.length}</em>
+                            </button>
+                            ${catDefs.map(d => {
+                                const cnt = allMapelItems.filter(it => it.catKey === d.key).length;
+                                return `
+                                    <button type="button" class="rt95-mapel-pill ${activeFilter === d.key ? 'active' : ''}"
+                                        onclick="window.rt95OpenHistoryModal('${esc(classId)}', '${esc(studentId)}', '${encodeURIComponent(mapel)}', '${esc(d.key)}')">
+                                        ${esc(d.shortLabel)} <em>${cnt}</em>
+                                    </button>
+                                `;
+                            }).join('')}
+                        </div>
+
+                        ${visibleItems.length > 0 ? `
                             <div class="rt95-formula-box">
-                                <div><strong>📐 Rumus Rata-Rata Mapel:</strong> (${esc(sumExpr)}) ÷ ${items.length} = <strong>${calc.simpleAvg}</strong> (dibulatkan <strong>${Math.round(calc.simpleAvg)}</strong>)</div>
-                                <div style="margin-top:4px; font-size:0.77rem;">
-                                    ⚖️ Nilai Berbobot Mapel (sesuai skema aktif): <strong>${calc.finalValue}</strong>
+                                <div><strong>📐 Rumus (${esc(activeCatLabel)}):</strong> (${esc(sumExpr)}) ÷ ${visibleItems.length} = <strong>${avgVisible}</strong> (dibulatkan <strong>${Math.round(avgVisible)}</strong>)</div>
+                                <div style="margin-top:4px; font-size:0.76rem;">
+                                    ⚖️ Nilai Akhir Berbobot Mapel ${esc(mapel)}: <strong>${fullCalc.finalValue ?? '-'}</strong>
                                 </div>
                             </div>
                         ` : ''}
 
-                        ${items.length === 0 ? `
+                        ${visibleItems.length === 0 ? `
                             <div class="ks-pf-empty-box" style="padding:20px; text-align:center;">
-                                Belum ada catatan nilai untuk <strong>${esc(sw.nama)}</strong> pada mata pelajaran <strong>${esc(mapel)}</strong>.
+                                Belum ada catatan nilai <strong>${esc(activeCatLabel)}</strong> untuk <strong>${esc(sw.nama)}</strong> pada mapel <strong>${esc(mapel)}</strong>.
                             </div>
-                        ` : items.map(({ entry: e, gradeObj: g, nilai }) => {
+                        ` : visibleItems.map(({ entry: e, gradeObj: g, nilai }) => {
                             const isMan = e.sourceType === 'manual';
                             return `
                                 <div class="rt95-hist-item">
@@ -1550,7 +1898,7 @@
                                         ${!ctx.isReadOnly ? (
                                             isMan ? `
                                                 <button type="button" class="btn-sm btn-soft-primary"
-                                                    onclick="window.rt95QuickEditSingleManualScore('${esc(classId)}', '${esc(e.id)}', '${esc(sw.id)}', '${encodeURIComponent(mapel)}')">
+                                                    onclick="window.rt95QuickEditSingleManualScore('${esc(classId)}', '${esc(e.id)}', '${esc(sw.id)}', '${encodeURIComponent(mapel)}', '${esc(activeFilter)}')">
                                                     ✏️ Ubah
                                                 </button>
                                             ` : (e.sourcePaketId ? `
@@ -1580,7 +1928,7 @@
         `;
     };
 
-    window.rt95QuickEditSingleManualScore = function (classId, entryId, studentId, encodedMapel) {
+    window.rt95QuickEditSingleManualScore = function (classId, entryId, studentId, encodedMapel, catFilter = 'all') {
         const students = core().getStudentsForClass(classId) || [];
         const { ledger } = loadAndSyncClassLedger(classId, students);
         const entry = (ledger.entries || []).find(e => e.id === entryId);
@@ -1602,7 +1950,7 @@
         saveClassLedger(classId, ledger);
         if (typeof showToast === 'function') showToast(`✓ Nilai diperbarui menjadi ${num}.`, 'success');
         mountTerpaduWorkspace(true);
-        window.rt95OpenHistoryModal(classId, studentId, encodedMapel);
+        window.rt95OpenHistoryModal(classId, studentId, encodedMapel, catFilter);
     };
 
     // =========================================================
@@ -1621,7 +1969,7 @@
                         <div>
                             <span class="shortcut-tag" style="background:#ede9fe; color:#6d28d9;">PENGATURAN PEMBOBOTAN NILAI AKHIR</span>
                             <h3>⚖️ Atur Skema Bobot Nilai Akhir Siswa</h3>
-                            <p>Pilih skema pembobotan yang digunakan di kelas Anda. Total bobot idealnya 100%.</p>
+                            <p>Kolom pada tampilan Fokus Per Mapel otomatis menyesuaikan skema bobot yang Anda pilih.</p>
                         </div>
                         <button type="button" class="modal-close" onclick="window.rt95CloseModal()">✕</button>
                     </div>
@@ -1675,7 +2023,7 @@
                         </div>
 
                         <div class="rt95-formula-box" style="font-size:0.76rem;">
-                            💡 Jika salah satu kategori belum memiliki nilai (misal SAS belum dilaksanakan), bobot kategori yang sudah ada otomatis dinormalisasi secara proporsional agar Nilai Akhir tetap akurat.
+                            💡 Jika salah satu kategori belum memiliki nilai (misal SAS belum dilaksanakan), bobot kategori yang sudah ada otomatis dinormalisasi secara proporsional.
                         </div>
                     </div>
 
@@ -1727,11 +2075,12 @@
         saveClassLedger(classId, ledger);
 
         window.rt95CloseModal();
-        if (typeof showToast === 'function') showToast('⚖️ Pengaturan bobot diterapkan — seluruh Nilai Akhir otomatis diperbarui!', 'success');
+        if (typeof showToast === 'function') showToast('⚖️ Pengaturan bobot diterapkan — tabel & Nilai Akhir diperbarui!', 'success');
         mountTerpaduWorkspace(true);
     };
 
-    window.rt95OpenFinalBreakdownModal = function (classId, studentId) {
+    window.rt95OpenFinalBreakdownModal = function (classId, studentId, encodedMapel = '') {
+        const mapel = decodeURIComponent(encodedMapel || '');
         const ctx = getTeacherContext();
         if (!ctx) return;
         const students = core().getStudentsForClass(classId) || ctx.students;
@@ -1739,11 +2088,15 @@
         if (!sw) return;
 
         const { ledger, weightConfig } = loadAndSyncClassLedger(classId, students);
-        const analytics = buildMatrixAnalytics(students, ledger, weightConfig);
-        const row = analytics.rows.find(r => String(r.student.id) === String(studentId));
-        if (!row) return;
+        const scopedEntries = (ledger.entries || []).filter(e => (!mapel || e.mapel === mapel));
+        const items = [];
+        scopedEntries.forEach(e => {
+            const g = e.grades?.[sw.id];
+            const val = computeEffectiveScore(g, e.kktpAmbang, weightConfig.policy);
+            if (val !== null) items.push({ entry: e, gradeObj: g, nilai: val });
+        });
 
-        const fc = row.finalCalc;
+        const fc = computeWeightedGrade(items, weightConfig);
         const root = getModalRoot();
         root.innerHTML = `
             <div class="modal-backdrop" onclick="window.rt95CloseModal()">
@@ -1751,7 +2104,7 @@
                     <div class="modal-head">
                         <div>
                             <span class="shortcut-tag" style="background:#e0e7ff; color:#312e81;">RINCIAN PEMBOBOTAN NILAI AKHIR</span>
-                            <h3>🏆 ${esc(sw.nama)} — Nilai Akhir: ${fc.finalValue !== null ? Math.round(fc.finalValue) : '—'} (${fc.finalValue ?? '-'})</h3>
+                            <h3>🏆 ${esc(sw.nama)} ${mapel ? `— ${esc(mapel)}` : '(Semua Mapel)'}</h3>
                             <p>Skema aktif: ${fc.mode === 'pk7030' ? 'Pengetahuan & Keterampilan' : 'Kurikulum Merdeka (Formatif / Sumatif / STS / SAS)'}</p>
                         </div>
                         <button type="button" class="modal-close" onclick="window.rt95CloseModal()">✕</button>
@@ -1772,7 +2125,7 @@
                                     <tr>
                                         <td><strong>${esc(b.label)}</strong></td>
                                         <td class="col-center">${b.count}</td>
-                                        <td class="col-center">${b.avg !== null ? `<strong>${b.avg}</strong>` : '<span style="color:#94a3b8;">Belum ada</span>'}</td>
+                                        <td class="col-center">${b.exactAvg !== null ? `<strong>${b.exactAvg}</strong>` : '<span style="color:#94a3b8;">Belum ada</span>'}</td>
                                         <td class="col-center">${b.weight}%</td>
                                     </tr>
                                 `).join('')}
@@ -1780,8 +2133,8 @@
                         </table>
 
                         <div class="rt95-formula-box" style="margin-top:10px;">
-                            <strong>Hasil Akhir Berbobot:</strong> ${fc.finalValue ?? '-'} (dibulatkan <strong>${fc.finalValue !== null ? Math.round(fc.finalValue) : '-'}</strong>)<br>
-                            <small>Total bobot komponen terisi: ${fc.activeWeightTotal || 0}% • Total seluruh penilaian masuk: ${row.allItems.length} sesi.</small>
+                            <strong>Nilai Akhir Berbobot:</strong> ${fc.finalValue ?? '-'} (dibulatkan <strong>${fc.finalValue !== null ? Math.round(fc.finalValue) : '-'}</strong>)<br>
+                            <small>Total bobot komponen terisi: ${fc.activeWeightTotal || 0}% • Total penilaian masuk: ${items.length} sesi.</small>
                         </div>
                     </div>
 
@@ -1802,25 +2155,88 @@
         const students = core().getStudentsForClass(classId) || ctx.students;
         const activeClass = ctx.allowedClasses.find(c => String(c.id) === String(classId)) || ctx.activeClass;
         const { ledger, weightConfig } = loadAndSyncClassLedger(classId, students);
-        const analytics = buildMatrixAnalytics(students, ledger, weightConfig);
+        const an = buildTerpaduAnalytics(students, ledger, weightConfig);
 
-        const isWide = analytics.visibleMapels.length > 5;
-        const pageSize = isWide ? '14in 8.5in landscape' : '8.5in 14in portrait';
+        const isLeger = state.activeViewTab === 'leger';
+        const isLandscape = isLeger && an.recordedMapels.length > 6;
+        const pageSize = isLandscape ? '14in 8.5in landscape' : '8.5in 14in portrait';
+
+        const titleText = isLeger
+            ? `LEGER REKAP PENILAIAN SEMUA MAPEL — ${activeClass.namaKelas.toUpperCase()}`
+            : `REKAP PENILAIAN ${an.activeMapel.toUpperCase()} — ${activeClass.namaKelas.toUpperCase()}`;
+
+        const tableHtml = isLeger
+            ? `
+                <table>
+                    <thead>
+                        <tr>
+                            <th style="width:28px;">No</th>
+                            <th style="text-align:left;">Nama Siswa</th>
+                            ${an.recordedMapels.map(m => `<th>${esc(getMapelShortCode(m))}</th>`).join('')}
+                            <th>Rata Akhir</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${an.legerRows.map((r, i) => `
+                            <tr>
+                                <td class="c">${i + 1}</td>
+                                <td>${esc(r.student.nama)}</td>
+                                ${an.recordedMapels.map(m => {
+                                    const st = r.summaryByMapel[m];
+                                    return `<td class="c">${st && st.count > 0 ? st.avg : '-'}</td>`;
+                                }).join('')}
+                                <td class="c"><strong>${r.overallFinal !== null ? Math.round(r.overallFinal) : '-'}</strong></td>
+                            </tr>
+                        `).join('')}
+                    </tbody>
+                </table>
+            `
+            : `
+                <table>
+                    <thead>
+                        <tr>
+                            <th style="width:30px;">No</th>
+                            <th style="text-align:left;">Nama Siswa</th>
+                            ${an.catDefs.map(d => `<th>${esc(d.shortLabel)} (${d.weight}%)</th>`).join('')}
+                            <th>Nilai Akhir</th>
+                            <th>Ket. KKTP</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${an.mode1Rows.map((r, i) => {
+                            const fv = r.calc.finalValue;
+                            const ket = fv === null ? '-' : (fv >= r.kktp ? 'Tuntas' : 'Bimbingan');
+                            return `
+                                <tr>
+                                    <td class="c">${i + 1}</td>
+                                    <td>${esc(r.student.nama)}</td>
+                                    ${an.catDefs.map(d => {
+                                        const c = r.catMap[d.key];
+                                        return `<td class="c">${c && c.count > 0 ? c.avg : '-'}</td>`;
+                                    }).join('')}
+                                    <td class="c"><strong>${fv !== null ? Math.round(fv) : '-'}</strong></td>
+                                    <td class="c">${ket}</td>
+                                </tr>
+                            `;
+                        }).join('')}
+                    </tbody>
+                </table>
+            `;
 
         const html = `
             <!DOCTYPE html>
             <html lang="id">
             <head>
                 <meta charset="UTF-8">
-                <title>Rekap Penilaian — ${esc(activeClass.namaKelas)}</title>
+                <title>${esc(titleText)}</title>
                 <style>
                     @page { size: ${pageSize}; margin: 12mm; }
                     body { margin: 0; font-family: Arial, sans-serif; background: #ffffff; color: #0f172a; font-size: 9.5pt; }
-                    h2 { margin: 0 0 3px; font-size: 13pt; text-align: center; }
-                    .sub { text-align: center; font-size: 8.8pt; color: #334155; margin-bottom: 12px; }
+                    h2 { margin: 0 0 3px; font-size: 12.5pt; text-align: center; }
+                    .sub { text-align: center; font-size: 8.6pt; color: #334155; margin-bottom: 12px; }
                     table { width: 100%; border-collapse: collapse; }
                     th, td { border: 1px solid #334155; padding: 5px 6px; }
-                    th { background: #f8fafc; font-weight: 700; text-align: center; font-size: 8.5pt; }
+                    th { background: #ffffff; font-weight: 700; text-align: center; font-size: 8.5pt; }
                     td.c { text-align: center; }
                     .sign-row { margin-top: 22px; display: flex; justify-content: flex-end; }
                     .sign-box { width: 220px; text-align: center; font-size: 9pt; }
@@ -1828,31 +2244,9 @@
                 </style>
             </head>
             <body>
-                <h2>REKAP PENILAIAN AKADEMIK TERPADU — ${esc(activeClass.namaKelas.toUpperCase())}</h2>
+                <h2>${esc(titleText)}</h2>
                 <div class="sub">${esc(ctx.school.nama || '')} • Dicetak ${esc(formatTanggalId(todayISO()))} • Gabungan Manual & Online</div>
-                <table>
-                    <thead>
-                        <tr>
-                            <th style="width:30px;">No</th>
-                            <th style="text-align:left;">Nama Siswa</th>
-                            ${analytics.visibleMapels.map(m => `<th>${esc(m)}</th>`).join('')}
-                            <th>Nilai Akhir</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        ${analytics.rows.map((r, i) => `
-                            <tr>
-                                <td class="c">${i + 1}</td>
-                                <td>${esc(r.student.nama)}</td>
-                                ${analytics.visibleMapels.map(m => {
-                                    const st = r.mapelStats[m];
-                                    return `<td class="c">${st && st.count > 0 ? st.avg : '-'}</td>`;
-                                }).join('')}
-                                <td class="c"><strong>${r.finalCalc.finalValue !== null ? Math.round(r.finalCalc.finalValue) : '-'}</strong></td>
-                            </tr>
-                        `).join('')}
-                    </tbody>
-                </table>
+                ${tableHtml}
                 <div class="sign-row">
                     <div class="sign-box">
                         <div>Guru Kelas / Pengampu,</div>
@@ -1881,14 +2275,15 @@
         mountTerpaduWorkspace(true);
     };
 
-    window.rt95SelectClass = function (cid) {
-        state.selectedClassId = cid;
-        state.filterMapel = 'all';
+    window.rt95SelectActiveMapel = function (encodedMapel) {
+        state.selectedMapel = decodeURIComponent(encodedMapel || '');
         mountTerpaduWorkspace(true);
     };
 
-    window.rt95SetFilterMapel = function (m) {
-        state.filterMapel = m || 'all';
+    window.rt95SelectClass = function (cid) {
+        state.selectedClassId = cid;
+        state.selectedMapel = '';
+        state.filterSesiMapel = 'all';
         mountTerpaduWorkspace(true);
     };
 
@@ -1897,8 +2292,13 @@
         mountTerpaduWorkspace(true);
     };
 
-    window.rt95ToggleAnalisisMatrix = function () {
-        state.analisisMatrixOpen = !state.analisisMatrixOpen;
+    window.rt95SetFilterMonth = function (ym) {
+        state.filterMonth = ym || 'all';
+        mountTerpaduWorkspace(true);
+    };
+
+    window.rt95SetFilterSesiMapel = function (m) {
+        state.filterSesiMapel = m || 'all';
         mountTerpaduWorkspace(true);
     };
 
@@ -1916,6 +2316,7 @@
         const obs = new MutationObserver((mutations) => {
             const p = getHashPath().toLowerCase();
             if (!p.startsWith('/guru/rekap-penilaian') && !p.startsWith('/guru/rekap-nilai') && !p.startsWith('/guru/analisis-nilai')) {
+                clearHostFlags();
                 return;
             }
             const touchedInternal = mutations.every(m =>
