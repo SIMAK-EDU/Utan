@@ -1758,3 +1758,511 @@
         }
     });
 })();
+
+/* =========================================================
+   TAHAP 92.6: DEEP ACCOUNT SCANNER + 2-PASS JOIN + DOM FALLBACK
+   (Tempel di baris paling bawah js/supabase-siswa-direct.js)
+   ========================================================= */
+(function initDeepAccountMigratorTahap92_6() {
+    if (window._sb926Initialized) return;
+    window._sb926Initialized = true;
+
+    const TBL_ACCOUNTS = 'portal_student_accounts';
+    const SKIP_KEY_RX = /session|siswa_direct|local_siswa_sess|staff_persist|guru_item_bank|guru_pdf_soal_bank|guru_cbt_tests|guru_rekap|guru_bank|gp79_|sb-|sf94_/i;
+
+    function getCreds() {
+        const cfg = window.PORTAL_CLOUD_CONFIG || window.CLOUD_CONFIG || window.SUPABASE_CONFIG || {};
+        const url = String(cfg.url || cfg.supabaseUrl || cfg.SUPABASE_URL || window.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+        const key = String(cfg.anonKey || cfg.key || cfg.supabaseAnonKey || cfg.supabaseKey || cfg.SUPABASE_ANON_KEY || window.SUPABASE_ANON_KEY || '').trim();
+        return url && key ? { url, key } : null;
+    }
+
+    async function sbRest926(method, table, queryStr = '', bodyObj = null, extraHeaders = {}) {
+        const creds = getCreds();
+        if (!creds) return { ok: false, error: 'Konfigurasi Supabase belum terbaca.' };
+        const headers = { apikey: creds.key, Authorization: `Bearer ${creds.key}`, ...extraHeaders };
+        const init = { method, headers };
+        if (bodyObj !== null && bodyObj !== undefined) {
+            headers['Content-Type'] = 'application/json';
+            init.body = JSON.stringify(bodyObj);
+        }
+        try {
+            const resp = await fetch(`${creds.url}/rest/v1/${table}${queryStr ? '?' + queryStr : ''}`, init);
+            const txt = await resp.text();
+            let data = null;
+            try { data = txt ? JSON.parse(txt) : null; } catch { data = txt; }
+            if (!resp.ok) return { ok: false, error: (data && (data.message || data.details || data.hint)) || `HTTP ${resp.status}` };
+            return { ok: true, data };
+        } catch (err) {
+            return { ok: false, error: err?.message || 'Koneksi terputus.' };
+        }
+    }
+
+    function normTxt(s) {
+        return String(s || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+    }
+
+    function normClass(s) {
+        let x = normTxt(s).replace(/\bkelas\b/g, '').replace(/\bkls\b/g, '').trim();
+        [[/\bvi\b/g, '6'], [/\bv\b/g, '5'], [/\biv\b/g, '4'], [/\biii\b/g, '3'], [/\bii\b/g, '2'], [/\bi\b/g, '1']]
+            .forEach(([rx, n]) => { x = x.replace(rx, n); });
+        return x.replace(/\s+/g, '');
+    }
+
+    function isValidNisn(val) {
+        const s = String(val || '').trim();
+        return /^\d{6,}$/.test(s) && !/^0+$/.test(s);
+    }
+
+    function isStaffRole(r) {
+        const s = String(r || '').toLowerCase().trim();
+        return ['admin', 'guru', 'guru_kelas', 'guru_mapel', 'kepsek', 'kepala_sekolah', 'operator', 'superadmin'].includes(s);
+    }
+
+    function pickStr(obj, keys) {
+        for (const k of keys) {
+            const v = obj?.[k];
+            if (v !== undefined && v !== null && String(v).trim() !== '' && typeof v !== 'object') {
+                return String(v).trim();
+            }
+        }
+        return '';
+    }
+
+    function extractCredFields(rec) {
+        const sub = rec.akun || rec.account || rec.credentials || rec.login || {};
+        const username =
+            pickStr(rec, ['username', 'userName', 'user', 'loginUser', 'loginId', 'idPengguna', 'siswaUsername', 'usernameSiswa']) ||
+            pickStr(sub, ['username', 'userName', 'user', 'loginId']);
+        const password =
+            pickStr(rec, ['password', 'kataSandi', 'kata_sandi', 'sandi', 'pass', 'pwd', 'pin', 'kodeAkses', 'kode_akses', 'passwordSiswa', 'siswaPassword', 'plainPassword', 'rawPassword', 'defaultPassword']) ||
+            pickStr(sub, ['password', 'kataSandi', 'kata_sandi', 'sandi', 'pass', 'pwd', 'pin']);
+        return { username, password };
+    }
+
+    function deepScanAllStorageAndEduDB() {
+        const classMeta = new Map();
+        const schoolMeta = new Map();
+        const rosterRecords = [];
+        const credRecords = [];
+        const visited = new WeakSet();
+
+        function regSchool(sc) {
+            const sid = pickStr(sc, ['id', 'schoolId', 'sekolahId']);
+            const sNama = pickStr(sc, ['nama', 'namaSekolah', 'name']);
+            if (sid && (sNama || !schoolMeta.has(sid))) {
+                schoolMeta.set(sid, { id: sid, nama: sNama || schoolMeta.get(sid)?.nama || '' });
+            }
+        }
+
+        function regClass(cl, ctx) {
+            const cid = pickStr(cl, ['id', 'classId', 'kelasId']);
+            const cNama = pickStr(cl, ['namaKelas', 'kelas', 'nama', 'name']);
+            const sid = pickStr(cl, ['schoolId', 'sekolahId']) || ctx.schoolId || '';
+            const sNama = pickStr(cl, ['schoolName', 'namaSekolah']) || ctx.schoolName || schoolMeta.get(sid)?.nama || '';
+            if (cid) {
+                const prev = classMeta.get(cid) || {};
+                classMeta.set(cid, {
+                    id: cid,
+                    namaKelas: cNama || prev.namaKelas || '',
+                    schoolId: sid || prev.schoolId || '',
+                    schoolName: sNama || prev.schoolName || ''
+                });
+            }
+        }
+
+        function walk(node, ctx, depth) {
+            if (!node || typeof node !== 'object' || depth > 8) return;
+            if (visited.has(node)) return;
+            visited.add(node);
+
+            if (Array.isArray(node)) {
+                for (let i = 0; i < node.length; i++) {
+                    walk(node[i], ctx, depth + 1);
+                }
+                return;
+            }
+
+            // Deteksi node Sekolah / Kelas
+            if (Array.isArray(node.classes) || Array.isArray(node.kelas) || node.npsn || node.namaSekolah) {
+                regSchool(node);
+            }
+            const nextCtx = { ...ctx };
+            if (Array.isArray(node.classes) || Array.isArray(node.kelas)) {
+                nextCtx.schoolId = pickStr(node, ['id', 'schoolId', 'sekolahId']) || nextCtx.schoolId;
+                nextCtx.schoolName = pickStr(node, ['nama', 'namaSekolah', 'name']) || nextCtx.schoolName;
+            }
+            if (Array.isArray(node.students) || Array.isArray(node.siswa) || Array.isArray(node.daftarSiswa) || node.namaKelas) {
+                regClass(node, nextCtx);
+                nextCtx.classId = pickStr(node, ['id', 'classId', 'kelasId']) || nextCtx.classId;
+                nextCtx.className = pickStr(node, ['namaKelas', 'kelas', 'nama', 'name']) || nextCtx.className;
+                nextCtx.schoolId = pickStr(node, ['schoolId', 'sekolahId']) || nextCtx.schoolId;
+                nextCtx.schoolName = pickStr(node, ['schoolName', 'namaSekolah']) || nextCtx.schoolName;
+            }
+
+            // Cek apakah node ini adalah record akun siswa atau anggota roster siswa
+            const role = pickStr(node, ['role', 'peran', 'tipeAkun', 'userRole']).toLowerCase();
+            if (!isStaffRole(role)) {
+                const { username, password } = extractCredFields(node);
+                const nama = pickStr(node, ['nama', 'namaSiswa', 'name', 'fullName', 'namaLengkap']);
+                const id = pickStr(node, ['siswaId', 'studentId', 'student_id', 'idSiswa', 'id', 'userId']);
+                const rawNisn = pickStr(node, ['nisn', 'nis']);
+                const nisn = isValidNisn(rawNisn) ? rawNisn : '';
+                const classId = pickStr(node, ['classId', 'kelasId', 'idKelas', 'class_id', 'kelas_id']) || nextCtx.classId || '';
+                const className = pickStr(node, ['className', 'namaKelas', 'kelas']) || nextCtx.className || '';
+                const schoolId = pickStr(node, ['schoolId', 'sekolahId']) || nextCtx.schoolId || '';
+                const schoolName = pickStr(node, ['schoolName', 'namaSekolah']) || nextCtx.schoolName || '';
+
+                if (username && password) {
+                    credRecords.push({
+                        id, siswaId: id, nama, username, password, nisn,
+                        classId, className, schoolId, schoolName,
+                        role: role || (nextCtx.inStudentBranch ? 'siswa' : ''),
+                        src: nextCtx.srcKey
+                    });
+                } else if ((nama || username) && (nextCtx.inStudentBranch || role === 'siswa' || role === 'student' || nisn)) {
+                    rosterRecords.push({
+                        id, siswaId: id, nama, username, nisn,
+                        classId, className, schoolId, schoolName,
+                        src: nextCtx.srcKey
+                    });
+                }
+            }
+
+            // Telusuri seluruh properti anak (Array maupun Object peta!)
+            const entries = Object.entries(node);
+            for (let i = 0; i < entries.length; i++) {
+                const [k, v] = entries[i];
+                if (!v || typeof v !== 'object') continue;
+                if (['akun', 'account', 'credentials', 'login', 'questions', 'scores', 'submissions', 'jadwal', 'presensi', 'absensi', 'kisiKisi'].includes(k)) {
+                    continue;
+                }
+                const childCtx = { ...nextCtx };
+                if (/student|siswa|murid/i.test(k)) childCtx.inStudentBranch = true;
+                if (classMeta.has(k)) {
+                    const cm = classMeta.get(k);
+                    childCtx.classId = k;
+                    childCtx.className = cm.namaKelas || childCtx.className;
+                    childCtx.schoolId = cm.schoolId || childCtx.schoolId;
+                    childCtx.schoolName = cm.schoolName || childCtx.schoolName;
+                }
+                walk(v, childCtx, depth + 1);
+            }
+        }
+
+        // 1. Pindai seluruh key localStorage (tidak dibatasi nama key!)
+        const scannedKeys = [];
+        try {
+            for (let i = 0; i < localStorage.length; i++) {
+                const k = localStorage.key(i) || '';
+                if (!k || SKIP_KEY_RX.test(k)) continue;
+                const raw = localStorage.getItem(k);
+                if (!raw || (raw[0] !== '[' && raw[0] !== '{')) continue;
+                let parsed;
+                try { parsed = JSON.parse(raw); } catch { continue; }
+                scannedKeys.push(k);
+                walk(parsed, {
+                    srcKey: k,
+                    inStudentBranch: /siswa|student|murid/i.test(k) && !/guru|admin|kepsek/i.test(k),
+                    classId: '', className: '', schoolId: '', schoolName: ''
+                }, 0);
+            }
+        } catch (e) {}
+
+        // 2. Pindai sumber memori EduDB / GuruAsesmenCore bila ada
+        try {
+            if (typeof EduDB !== 'undefined') {
+                ['getUsers', 'getStudents', 'getClasses', 'getSchools', 'getAll', 'getData'].forEach(fn => {
+                    if (typeof EduDB[fn] === 'function') {
+                        try {
+                            const val = EduDB[fn]();
+                            if (val && typeof val === 'object') {
+                                walk(val, { srcKey: `EduDB.${fn}`, inStudentBranch: /student/i.test(fn), classId: '', className: '', schoolId: '', schoolName: '' }, 0);
+                            }
+                        } catch (e) {}
+                    }
+                });
+            }
+            const c = window.GuruAsesmenCore;
+            if (c && typeof c.getSession === 'function' && typeof c.getSchoolAndClasses === 'function') {
+                const sess = c.getSession();
+                if (sess) {
+                    const { school, allowedClasses } = c.getSchoolAndClasses(sess);
+                    if (school) regSchool(school);
+                    (allowedClasses || []).forEach(cl => {
+                        regClass(cl, { schoolId: school?.id || '', schoolName: school?.nama || '' });
+                        const sws = c.getStudentsForClass ? (c.getStudentsForClass(cl.id) || []) : [];
+                        walk(sws, {
+                            srcKey: 'GuruAsesmenCore',
+                            inStudentBranch: true,
+                            classId: cl.id,
+                            className: cl.namaKelas,
+                            schoolId: school?.id || '',
+                            schoolName: school?.nama || ''
+                        }, 0);
+                    });
+                }
+            }
+        } catch (e) {}
+
+        // 3. Pass 2: Gabungkan credRecords dengan rosterRecords (lengkapi classId, nama, schoolId, nisn)
+        const rosterById = new Map();
+        const rosterByUser = new Map();
+        const rosterByName = new Map();
+        rosterRecords.forEach(r => {
+            if (r.id) rosterById.set(String(r.id), r);
+            if (r.username) rosterByUser.set(r.username.toLowerCase(), r);
+            if (r.nama) {
+                const n = normTxt(r.nama);
+                if (n && !rosterByName.has(n)) rosterByName.set(n, r);
+            }
+        });
+
+        const mergedByUser = new Map();
+        credRecords.forEach(cr => {
+            const uLow = cr.username.toLowerCase();
+            // Hindari akun staff bila tidak punya role siswa dan username mirip admin/kepsek
+            if (cr.role && !['siswa', 'student'].includes(cr.role)) return;
+
+            const rMatch =
+                (cr.id && rosterById.get(String(cr.id))) ||
+                rosterByUser.get(uLow) ||
+                (cr.nama && rosterByName.get(normTxt(cr.nama))) ||
+                null;
+
+            const cid = cr.classId || rMatch?.classId || '';
+            const cm = classMeta.get(cid) || {};
+            const sid = cr.schoolId || rMatch?.schoolId || cm.schoolId || '';
+            const cNama = cr.className || rMatch?.className || cm.namaKelas || '';
+            const sNama = cr.schoolName || rMatch?.schoolName || cm.schoolName || schoolMeta.get(sid)?.nama || '';
+
+            const key = `${cid || 'any'}::${uLow}`;
+            const prev = mergedByUser.get(key) || {};
+            mergedByUser.set(key, {
+                id: cr.id || rMatch?.id || prev.id || cr.username,
+                siswaId: cr.siswaId || rMatch?.siswaId || prev.siswaId || cr.id || cr.username,
+                nama: cr.nama || rMatch?.nama || prev.nama || cr.username,
+                username: cr.username,
+                password: cr.password,
+                nisn: cr.nisn || rMatch?.nisn || prev.nisn || '',
+                classId: cid || prev.classId || '',
+                className: cNama || prev.className || '',
+                schoolId: sid || prev.schoolId || '',
+                schoolName: sNama || prev.schoolName || '',
+                role: cr.role || (rMatch ? 'siswa' : prev.role || ''),
+                src: cr.src
+            });
+        });
+
+        // Hapus entri duplikat ber-classId kosong jika username sama sudah ada yang punya classId
+        const finalList = Array.from(mergedByUser.values());
+        const usersWithClass = new Set(finalList.filter(a => a.classId).map(a => a.username.toLowerCase()));
+        const deduped = finalList.filter(a => a.classId || !usersWithClass.has(a.username.toLowerCase()));
+
+        return { accounts: deduped, rosterCount: rosterRecords.length, credCount: credRecords.length, scannedKeys, classMeta };
+    }
+
+    // Cadangan baca langsung dari tabel Data Siswa yang sedang tampil di layar guru
+    function scanVisibleDomStudentTable(activeClass, school) {
+        const out = [];
+        const tables = document.querySelectorAll('#app table');
+        tables.forEach(tbl => {
+            const headers = Array.from(tbl.querySelectorAll('thead th, tr:first-child th')).map(th => normTxt(th.textContent));
+            if (headers.length < 3) return;
+            const iNama = headers.findIndex(h => h.includes('nama'));
+            const iUser = headers.findIndex(h => h.includes('username') || h.includes('id pengguna') || h.includes('akun'));
+            const iPass = headers.findIndex(h => h.includes('password') || h.includes('sandi') || h.includes('pin'));
+            if (iUser === -1 || iPass === -1) return;
+
+            tbl.querySelectorAll('tbody tr').forEach(tr => {
+                const tds = Array.from(tr.querySelectorAll('td'));
+                if (tds.length <= Math.max(iUser, iPass)) return;
+                const username = (tds[iUser]?.querySelector('code, input')?.textContent || tds[iUser]?.querySelector('input')?.value || tds[iUser]?.textContent || '').trim().split(/\s+/)[0];
+                const password = (tds[iPass]?.querySelector('code, input')?.textContent || tds[iPass]?.querySelector('input')?.value || tds[iPass]?.textContent || '').trim().split(/\s+/)[0];
+                const nama = iNama >= 0 ? (tds[iNama]?.textContent || '').trim().split('\n')[0].trim() : username;
+                if (!username || !password || username === '-' || password === '-' || /^\*+$/.test(password)) return;
+                out.push({
+                    id: username,
+                    siswaId: username,
+                    nama: nama || username,
+                    username,
+                    password,
+                    nisn: '',
+                    classId: activeClass?.id || '',
+                    className: activeClass?.namaKelas || '',
+                    schoolId: school?.id || '',
+                    schoolName: school?.nama || '',
+                    role: 'siswa',
+                    src: 'DOM_TABLE'
+                });
+            });
+        });
+        return out;
+    }
+
+    function collectReadyAccountsForMigration() {
+        const c = window.GuruAsesmenCore;
+        const sess = c?.getSession ? c.getSession() : null;
+        const scMeta = (c && sess && c.getSchoolAndClasses) ? c.getSchoolAndClasses(sess) : { school: { id: '', nama: '' }, allowedClasses: [] };
+        const school = scMeta.school || { id: '', nama: '' };
+        const allowedClasses = scMeta.allowedClasses || [];
+        const allowedIdSet = new Set(allowedClasses.map(cl => String(cl.id)));
+        const allowedNameSet = new Set(allowedClasses.map(cl => normClass(cl.namaKelas)).filter(Boolean));
+        const activeClass = allowedClasses[0] || { id: sess?.classId || '', namaKelas: sess?.className || '' };
+
+        const scan = deepScanAllStorageAndEduDB();
+
+        // Filter 1: akun siswa yang cocok kelas guru (berdasar classId ATAU nama kelas seperti "Kelas IV" == "4")
+        let picked = scan.accounts.filter(a => {
+            if (!a.username || !a.password) return false;
+            const matchCid = a.classId && allowedIdSet.has(String(a.classId));
+            const matchCName = a.className && allowedNameSet.has(normClass(a.className));
+            if (allowedIdSet.size > 0) return matchCid || matchCName;
+            return a.role === 'siswa' || a.role === 'student' || Boolean(a.classId);
+        });
+
+        // Filter 2: jika 0 karena akun siswa di storage tidak menyimpan classId, ambil semua akun ber-role siswa di sekolah ini
+        if (picked.length === 0) {
+            picked = scan.accounts.filter(a =>
+                a.username && a.password &&
+                (a.role === 'siswa' || a.role === 'student') &&
+                (!school.id || !a.schoolId || a.schoolId === school.id)
+            ).map(a => ({
+                ...a,
+                classId: a.classId || activeClass.id,
+                className: a.className || activeClass.namaKelas,
+                schoolId: a.schoolId || school.id,
+                schoolName: a.schoolName || school.nama
+            }));
+        }
+
+        // Filter 3: cadangan terakhir -> baca langsung dari tabel Data Siswa yang sedang terbuka di layar!
+        if (picked.length === 0) {
+            picked = scanVisibleDomStudentTable(activeClass, school);
+        }
+
+        // Bentuk baris siap upsert ke public.portal_student_accounts
+        const byKey = new Map();
+        const nowIso = new Date().toISOString();
+        picked.forEach(acc => {
+            const u = String(acc.username || '').trim();
+            const p = String(acc.password || '').trim();
+            if (!u || !p) return;
+            const cid = String(acc.classId || activeClass.id || '');
+            const sid = String(acc.schoolId || school.id || '');
+            const studentKey = `${sid || 'sch'}::${cid || 'cls'}::${u.toLowerCase()}`;
+            byKey.set(studentKey, {
+                student_key: studentKey,
+                school_id: sid,
+                school_name: String(acc.schoolName || school.nama || ''),
+                class_id: cid,
+                class_name: String(acc.className || allowedClasses.find(cl => String(cl.id) === cid)?.namaKelas || activeClass.namaKelas || ''),
+                student_id: String(acc.siswaId || acc.id || u),
+                nama: String(acc.nama || u).trim(),
+                nisn: isValidNisn(acc.nisn) ? String(acc.nisn).trim() : '',
+                username: u,
+                username_norm: u.toLowerCase(),
+                password: p,
+                meta: { migratedBy: sess?.nama || 'Guru', role: 'siswa', src: acc.src || 'deep926' },
+                updated_at: nowIso
+            });
+        });
+
+        return { rows: Array.from(byKey.values()), scan, school, allowedClasses };
+    }
+
+    // Ganti tombol migrasi Tahap 92.5 dengan mesin Deep Scanner Tahap 92.6
+    window.sb92MigrateAccountsNow = async function () {
+        const btn = document.getElementById('btn-sb92-migrate');
+        if (btn) {
+            btn.disabled = true;
+            btn.textContent = '⏳ Memindai & Memigrasi...';
+        }
+
+        try {
+            const { rows, scan } = collectReadyAccountsForMigration();
+            if (rows.length === 0) {
+                console.warn('[Tahap 92.6 - 0 Akun Terdeteksi]', {
+                    scannedKeys: scan.scannedKeys,
+                    rosterCount: scan.rosterCount,
+                    credCount: scan.credCount
+                });
+                if (typeof window.showToast === 'function') {
+                    window.showToast(
+                        `Belum ditemukan akun siswa yang punya username & sandi (${scan.rosterCount} data siswa ditemukan tanpa sandi). Pastikan sudah klik "Generate Akun Siswa", atau ketik sb92DebugKeys() di Console (F12).`,
+                        'warning'
+                    );
+                }
+                return;
+            }
+
+            const cIds = Array.from(new Set(rows.map(r => r.class_id).filter(Boolean)));
+            for (const cid of cIds) {
+                await sbRest926('DELETE', TBL_ACCOUNTS, `class_id=eq.${encodeURIComponent(cid)}`);
+            }
+
+            const res = await sbRest926(
+                'POST',
+                TBL_ACCOUNTS,
+                'on_conflict=student_key',
+                rows,
+                { Prefer: 'resolution=merge-duplicates,return=minimal' }
+            );
+
+            if (!res.ok) {
+                if (typeof window.showToast === 'function') {
+                    window.showToast(`❌ Gagal kirim ke Supabase: ${res.error}`, 'warning');
+                }
+                return;
+            }
+
+            const clk = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+            if (window._sb92State) {
+                window._sb92State.lastMigratedInfo = `${rows.length} akun aktif di Supabase (${clk})`;
+            }
+            const leftBox = document.querySelector('#sl91-teacher-cloud-bar .sl91-tb-left');
+            if (leftBox) {
+                let note = document.getElementById('sb92-mig-note');
+                if (!note) {
+                    note = document.createElement('small');
+                    note.id = 'sb92-mig-note';
+                    note.style.cssText = 'color:#0369a1; font-weight:700;';
+                    leftBox.appendChild(note);
+                }
+                note.textContent = `✓ ${rows.length} akun aktif di tabel Supabase (${clk})`;
+            }
+            if (typeof window.showToast === 'function') {
+                window.showToast(`🚀 Sukses! ${rows.length} akun siswa berhasil dimigrasi ke tabel khusus Supabase!`, 'success');
+            }
+        } finally {
+            if (btn) {
+                btn.disabled = false;
+                btn.textContent = '🚀 Migrasi Akun ke Tabel Supabase';
+            }
+        }
+    };
+
+    // Diagnostik 1-baris di Console (F12): ketik sb92DebugKeys()
+    window.sb92DebugKeys = function () {
+        const res = collectReadyAccountsForMigration();
+        console.log('=== DIAGNOSTIK TAHAP 92.6 (DEEP ACCOUNT SCANNER) ===');
+        console.table([{
+            totalKeyDipindai: res.scan.scannedKeys.length,
+            dataRosterDitemukan: res.scan.rosterCount,
+            dataKredensialDitemukan: res.scan.credCount,
+            siapMigrasiKeSupabase: res.rows.length,
+            kelasGuruAktif: res.allowedClasses.map(c => `${c.namaKelas} (${c.id})`).join(', ') || '(kosong)'
+        }]);
+        console.log('Daftar key localStorage dipindai:', res.scan.scannedKeys);
+        if (res.rows.length > 0) {
+            console.table(res.rows.slice(0, 15).map(r => ({
+                nama: r.nama,
+                username: r.username,
+                punyaSandi: Boolean(r.password),
+                kelas: r.class_name || r.class_id,
+                sumber: r.meta?.src
+            })));
+        }
+        return res;
+    };
+})();
