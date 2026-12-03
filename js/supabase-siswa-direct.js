@@ -412,13 +412,14 @@
                             localStorage.removeItem(DIRECT_SESSION_KEY);
                             closeOverlay();
                         } else if (obj && isStudentRole(obj.role || obj.peran)) {
-                            const justTriedLogin = (Date.now() - state.lastLoginAttemptAt) < 15000;
-                            const onStuRoute = isStudentDashboardRoute(getHashPath());
-                            if (justTriedLogin || onStuRoute) {
-                                const norm = normalizeStudentSessionObject({ ...obj, source: 'app_session_synced_923' });
+                            const justTriedLogin = (Date.now() - state.lastLoginAttemptAt) < 12000;
+                            const existingStu = getAnyStudentSession();
+                            // Hanya adopsi sesi baru jika tab ini BELUM login siswa & benar-benar baru menekan Login
+                            if (!existingStu && justTriedLogin) {
+                                const norm = normalizeStudentSessionObject({ ...obj, source: 'app_session_synced_924' });
                                 nativeSetItem.call(window.localStorage, DIRECT_SESSION_KEY, JSON.stringify(norm));
                                 setTimeout(() => {
-                                    if (!isStudentDashboardRoute(getHashPath()) && justTriedLogin) {
+                                    if (!isStudentDashboardRoute(getHashPath())) {
                                         window.location.hash = '#/siswa/dashboard';
                                     }
                                     if (shouldShowStudentOverlay()) {
