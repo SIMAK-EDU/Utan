@@ -1,18 +1,19 @@
 /* =========================================================
-   TAHAP 92.3: ISOLASI SESI LOKAL ANTI-BOCOR CLOUD + KUNCI
-   OVERLAY KHUSUS RUTE SISWA (js/supabase-siswa-direct.js)
-   - GANTI KEY SESI -> simak_local_siswa_sess_v2 (ANTI UPLOAD CLOUD)
-   - BLOKIR & BERSIHKAN KEY BOCOR LAMA (edusmart_siswa_direct_v1)
-   - OVERLAY HANYA TAMPIL DI #/siswa/dashboard & #/siswa/portal
-   - BUKA LINK UTAMA (#/) SELALU TAMPIL HALAMAN DEPAN / LOGIN NORMAL
+   TAHAP 92.5: STRICT STUDENT LOGIN MATCH (ANTI A -> B) +
+   SUPABASE DIRECT ACCOUNTS & CBT SUBMISSIONS
+   (js/supabase-siswa-direct.js)
+   - LOGIN SISWA LANGSUNG COCOK PERSIS USERNAME/NISN (TANPA BALAPAN app.js)
+   - RESET SESI LAMA OTOMATIS SEBELUM LOGIN AKUN BARU
+   - ANTI-MERGING NISN KOSONG ("-", "0") PADA MIGRASI SUPABASE
    - TAMPILAN PORTAL (92.2) & PELENGKAP JADWAL (93) TETAP UTUH
+   - DIAGNOSTIK CONSOLE: sb92Inspect('username_opsional')
    ========================================================= */
 
-(function initSupabaseSiswaDirectTahap92_3() {
+(function initSupabaseSiswaDirectTahap92_5() {
     if (window._sb92Initialized) return;
     window._sb92Initialized = true;
 
-    const DIRECT_SESSION_KEY = 'simak_local_siswa_sess_v2'; // TANPA awalan edusmart_ agar tidak pernah naik ke Cloud!
+    const DIRECT_SESSION_KEY = 'simak_local_siswa_sess_v2';
     const LEGACY_LEAKED_KEY  = 'edusmart_siswa_direct_v1';
     const TBL_ACCOUNTS       = 'portal_student_accounts';
     const TBL_SUBMISSIONS    = 'portal_cbt_submissions';
@@ -21,6 +22,7 @@
         loggingIn: false,
         migrating: false,
         lastLoginAttemptAt: 0,
+        pendingLoginUser: '',
         activeTab: 'aktif',     // 'aktif' | 'selesai' | 'nilai'
         filterMapel: 'all',
         isPulling: false,
@@ -36,9 +38,8 @@
     };
     window._sb92State = state;
 
-    const nativeSetItem = Storage.prototype.setItem;
+    const prevSetItem = Storage.prototype.setItem;
 
-    // Nonaktifkan loop reload dari Tahap 91.1 agar tidak bentrok (ikon 👁️ & Kartu QR tetap aktif)
     function silenceTahap91LoginLoop() {
         if (window._sl91State && typeof window._sl91State === 'object') {
             window._sl91State.rescuing = true;
@@ -46,32 +47,6 @@
         }
     }
     silenceTahap91LoginLoop();
-
-    // Bersihkan sisa sesi siswa yang sempat bocor lewat edusmart_siswa_direct_v1 (Tahap 92.0-92.2)
-    function purgeLeakedCloudSession() {
-        try {
-            const hadLeaked = localStorage.getItem(LEGACY_LEAKED_KEY) !== null;
-            if (hadLeaked) {
-                localStorage.removeItem(LEGACY_LEAKED_KEY);
-            }
-            // Jika perangkat ini belum punya sesi lokal v2, bersihkan sisa edusmart_session hasil kebocoran lama
-            if (!localStorage.getItem(DIRECT_SESSION_KEY)) {
-                ['edusmart_session', 'session'].forEach(k => {
-                    try {
-                        const raw = localStorage.getItem(k);
-                        if (!raw || raw[0] !== '{') return;
-                        const obj = JSON.parse(raw);
-                        const role = String(obj?.role || obj?.peran || '').toLowerCase().trim();
-                        const src = String(obj?.source || '');
-                        if ((role === 'siswa' || role === 'student') && (hadLeaked || src === 'supabase_direct_92' || src === 'app_session_synced')) {
-                            localStorage.removeItem(k);
-                        }
-                    } catch (e) {}
-                });
-            }
-        } catch (e) {}
-    }
-    purgeLeakedCloudSession();
 
     // =========================================================
     // 1. INJEKSI CSS OVERLAY MANDIRI (RESPONSIF HP & DESKTOP)
@@ -216,7 +191,7 @@
     }
 
     // =========================================================
-    // 3. HELPER UMUM & DETEKSI SESI LOKAL MURNI
+    // 3. HELPER UMUM, NORMALISASI & VALIDASI IDENTITAS PERSIS
     // =========================================================
     function core() {
         return window.GuruAsesmenCore || null;
@@ -268,6 +243,11 @@
         [[/\bvi\b/g, '6'], [/\bv\b/g, '5'], [/\biv\b/g, '4'], [/\biii\b/g, '3'], [/\bii\b/g, '2'], [/\bi\b/g, '1']]
             .forEach(([rx, num]) => { s = s.replace(rx, num); });
         return s.replace(/\s+/g, '');
+    }
+
+    function isValidNisn(val) {
+        const s = String(val || '').trim();
+        return /^\d{6,}$/.test(s) && !/^0+$/.test(s);
     }
 
     function readRaw(key, fallback) {
@@ -332,15 +312,24 @@
             namaKelas: className,
             schoolId,
             schoolName,
-            source: rawObj.source || 'supabase_direct_923',
+            source: rawObj.source || 'supabase_direct_925',
             loginAt: rawObj.loginAt || new Date().toISOString()
         };
     }
 
-    // Baca sesi siswa LOKAL (tidak pernah membaca key bocor edusmart_siswa_direct_v1!)
+    function sessionMatchesTypedUser(sessObj, typedUser) {
+        const exp = String(typedUser || '').trim().toLowerCase();
+        if (!exp || !sessObj) return false;
+        const expNoZero = /^\d{4,}$/.test(exp) ? exp.replace(/^0+/, '') : '';
+        const u = String(sessObj.username || '').trim().toLowerCase();
+        const n = String(sessObj.nisn || '').trim().toLowerCase();
+        if (u && (u === exp || (expNoZero && /^\d{4,}$/.test(u) && u.replace(/^0+/, '') === expNoZero))) return true;
+        if (isValidNisn(n) && (n === exp || (expNoZero && n.replace(/^0+/, '') === expNoZero))) return true;
+        return false;
+    }
+
     function getAnyStudentSession() {
         if (getStaffSessionActive()) return null;
-
         const keys = [DIRECT_SESSION_KEY, 'edusmart_session', 'session', 'portal_session', 'currentUser'];
         for (const k of keys) {
             try {
@@ -357,15 +346,18 @@
 
     function saveDirectStudentSession(rawObj) {
         const sessObj = normalizeStudentSessionObject(rawObj);
+        // Pastikan firewall Tahap 94.2 mengizinkan akun tepat ini
+        if (typeof window.sf94PrepareFreshLogin === 'function') {
+            window.sf94PrepareFreshLogin(sessObj.username || sessObj.nisn || '');
+        }
         const json = JSON.stringify(sessObj);
-        try { localStorage.removeItem(LEGACY_LEAKED_KEY); } catch (e) {}
         [DIRECT_SESSION_KEY, 'edusmart_session', 'session'].forEach(k => {
-            try { nativeSetItem.call(window.localStorage, k, json); } catch (e) {}
+            try { prevSetItem.call(window.localStorage, k, json); } catch (e) {}
         });
         return sessObj;
     }
 
-    function clearDirectStudentSession() {
+    function clearDirectStudentSession(alsoCloseOverlay = true) {
         [DIRECT_SESSION_KEY, LEGACY_LEAKED_KEY, 'edusmart_session', 'session', 'portal_session', 'currentUser'].forEach(k => {
             try { localStorage.removeItem(k); } catch (e) {}
         });
@@ -374,7 +366,7 @@
                 EduDB.clearSession();
             }
         } catch (e) {}
-        closeOverlay();
+        if (alsoCloseOverlay) closeOverlay();
     }
 
     function matchPasswordLoose(inputRaw, storedRaw) {
@@ -393,31 +385,26 @@
         return p === '/siswa/dashboard' || p === '/siswa/portal' || p === '/siswa';
     }
 
-    // BLOKIR KEY BOCOR LAMA + TANGKAP SESI SISWA BARU DARI app.js SAAT LOGIN
-    if (!Storage.prototype.setItem._isSb923Wrapped) {
+    // Tangkap sesi siswa yang ditulis app.js HANYA jika cocok dengan username yang baru diketik!
+    if (!Storage.prototype.setItem._isSb925Wrapped) {
         Storage.prototype.setItem = function (key, val) {
             const kStr = String(key || '');
-            // 1. Blokir total key bocor edusmart_siswa_direct_v1 bila cloud-sync mencoba mengunduhnya lagi!
-            if (this === window.localStorage && kStr === LEGACY_LEAKED_KEY) {
-                return;
-            }
+            if (this === window.localStorage && kStr === LEGACY_LEAKED_KEY) return;
 
-            const res = nativeSetItem.call(this, key, val);
+            const res = prevSetItem.call(this, key, val);
             try {
                 if (this === window.localStorage && kStr !== DIRECT_SESSION_KEY && /sess|user/i.test(kStr)) {
                     const s = String(val || '');
                     if (s.startsWith('{') && (s.includes('"role"') || s.includes('"peran"'))) {
                         const obj = JSON.parse(s);
                         if (obj && isStaffRole(obj.role || obj.peran)) {
-                            localStorage.removeItem(DIRECT_SESSION_KEY);
                             closeOverlay();
                         } else if (obj && isStudentRole(obj.role || obj.peran)) {
                             const justTriedLogin = (Date.now() - state.lastLoginAttemptAt) < 12000;
-                            const existingStu = getAnyStudentSession();
-                            // Hanya adopsi sesi baru jika tab ini BELUM login siswa & benar-benar baru menekan Login
-                            if (!existingStu && justTriedLogin) {
-                                const norm = normalizeStudentSessionObject({ ...obj, source: 'app_session_synced_924' });
-                                nativeSetItem.call(window.localStorage, DIRECT_SESSION_KEY, JSON.stringify(norm));
+                            const matchesTyped = state.pendingLoginUser && sessionMatchesTypedUser(obj, state.pendingLoginUser);
+                            if (justTriedLogin && matchesTyped) {
+                                const norm = normalizeStudentSessionObject({ ...obj, source: 'app_session_synced_925' });
+                                prevSetItem.call(window.localStorage, DIRECT_SESSION_KEY, JSON.stringify(norm));
                                 setTimeout(() => {
                                     if (!isStudentDashboardRoute(getHashPath())) {
                                         window.location.hash = '#/siswa/dashboard';
@@ -434,20 +421,208 @@
             } catch (e) {}
             return res;
         };
-        Storage.prototype.setItem._isSb923Wrapped = true;
+        Storage.prototype.setItem._isSb925Wrapped = true;
     }
 
     // =========================================================
-    // 4. DIRECT QUERY LOGIN SISWA KE TABEL SUPABASE (< 0,5 DTK)
+    // 4. PEMINDAI AKUN SISWA BERSIH (ANTI-MERGE NISN KOSONG) & DIRECT QUERY
     // =========================================================
+    function scanCleanLocalStudentAccounts() {
+        const classMeta = new Map();
+        const schoolMeta = new Map();
+        const skipRx = /session|guru_item_bank|guru_pdf_soal_bank|guru_cbt_tests|guru_rekap|guru_bank|gp79_|sb-/i;
+
+        // Pass 1: meta sekolah & kelas
+        try {
+            for (let i = 0; i < localStorage.length; i++) {
+                const k = localStorage.key(i) || '';
+                if (skipRx.test(k) || !/school|sekolah|class|kelas|db|data/i.test(k)) continue;
+                const raw = localStorage.getItem(k);
+                if (!raw || (raw[0] !== '[' && raw[0] !== '{')) continue;
+                let p;
+                try { p = JSON.parse(raw); } catch { continue; }
+                const regClass = (cl, sid = '', sNama = '') => {
+                    if (!cl || typeof cl !== 'object' || !cl.id) return;
+                    const cid = String(cl.id);
+                    const prev = classMeta.get(cid) || {};
+                    classMeta.set(cid, {
+                        id: cid,
+                        namaKelas: String(cl.namaKelas || cl.nama || cl.name || prev.namaKelas || '').trim(),
+                        schoolId: String(cl.schoolId || cl.sekolahId || sid || prev.schoolId || '').trim(),
+                        schoolName: String(cl.schoolName || cl.namaSekolah || sNama || prev.schoolName || '').trim()
+                    });
+                };
+                const regSchool = (sc) => {
+                    if (!sc || typeof sc !== 'object' || !sc.id) return;
+                    const sid = String(sc.id);
+                    const sNama = String(sc.nama || sc.name || sc.namaSekolah || '').trim();
+                    if (sNama || !schoolMeta.has(sid)) schoolMeta.set(sid, { id: sid, nama: sNama || schoolMeta.get(sid)?.nama || '' });
+                    (sc.classes || sc.kelas || []).forEach(cl => regClass(cl, sid, sNama));
+                };
+                if (Array.isArray(p)) {
+                    if (/school|sekolah/i.test(k)) p.forEach(regSchool);
+                    if (/class|kelas/i.test(k)) p.forEach(cl => regClass(cl));
+                } else if (p && typeof p === 'object') {
+                    if (Array.isArray(p.schools)) p.schools.forEach(regSchool);
+                    if (Array.isArray(p.classes)) p.classes.forEach(cl => regClass(cl));
+                }
+            }
+        } catch (e) {}
+
+        classMeta.forEach(cm => {
+            if (cm.schoolId && !cm.schoolName && schoolMeta.has(cm.schoolId)) {
+                cm.schoolName = schoolMeta.get(cm.schoolId).nama;
+            }
+        });
+
+        // Pass 2: kumpulkan akun siswa (kunci unik HANYA dari username atau classId+studentId, TIDAK PERNAH NISN kosong!)
+        const byKey = new Map();
+        const ingest = (rec, ctx = {}) => {
+            if (!rec || typeof rec !== 'object') return;
+            const roleStr = String(rec.role || rec.peran || ctx.assumedRole || '').toLowerCase().trim();
+            if (roleStr && !isStudentRole(roleStr)) return;
+
+            const username = String(rec.username || rec.user || rec.loginUser || rec.akun?.username || '').trim();
+            const password = String(rec.password ?? rec.pass ?? rec.sandi ?? rec.pin ?? rec.kodeAkses ?? rec.akun?.password ?? '').trim();
+            const nama = String(rec.nama || rec.name || rec.namaSiswa || rec.fullName || '').trim();
+            const rawNisn = String(rec.nisn || '').trim();
+            const nisn = isValidNisn(rawNisn) ? rawNisn : '';
+            const id = String(rec.siswaId || rec.studentId || rec.id || rec.userId || '').trim();
+            const classId = String(rec.classId || rec.kelasId || rec.idKelas || ctx.classId || '').trim();
+
+            if (!username) return; // Akun login wajib punya username
+            const cm = classMeta.get(classId) || {};
+            const schoolId = String(rec.schoolId || rec.sekolahId || ctx.schoolId || cm.schoolId || '').trim();
+            const className = String(rec.className || rec.namaKelas || rec.kelas || ctx.className || cm.namaKelas || '').trim();
+            const schoolName = String(rec.schoolName || rec.namaSekolah || ctx.schoolName || cm.schoolName || schoolMeta.get(schoolId)?.nama || '').trim();
+
+            const k = `${classId || 'any'}::${username.toLowerCase()}`;
+            const prev = byKey.get(k) || {};
+            byKey.set(k, {
+                id: id || prev.id || username,
+                siswaId: id || prev.siswaId || username,
+                userId: id || prev.userId || username,
+                nama: nama || prev.nama || username,
+                username,
+                password: password || prev.password || '',
+                nisn: nisn || prev.nisn || '',
+                classId: classId || prev.classId || '',
+                className: className || prev.className || '',
+                schoolId: schoolId || prev.schoolId || '',
+                schoolName: schoolName || prev.schoolName || ''
+            });
+        };
+
+        const walk = (obj, srcKey, ctx = {}) => {
+            if (!obj) return;
+            if (Array.isArray(obj)) {
+                obj.forEach(item => {
+                    if (!item || typeof item !== 'object') return;
+                    if (Array.isArray(item.students) || Array.isArray(item.siswa) || Array.isArray(item.daftarSiswa)) {
+                        const subCtx = {
+                            assumedRole: 'siswa',
+                            classId: String(item.id || item.classId || ctx.classId || ''),
+                            className: String(item.namaKelas || item.nama || item.name || ctx.className || ''),
+                            schoolId: String(item.schoolId || item.sekolahId || ctx.schoolId || ''),
+                            schoolName: String(item.schoolName || ctx.schoolName || '')
+                        };
+                        (item.students || item.siswa || item.daftarSiswa || []).forEach(sw => ingest(sw, subCtx));
+                        return;
+                    }
+                    if (Array.isArray(item.classes) || Array.isArray(item.kelas)) {
+                        walk(item.classes || item.kelas, srcKey, { schoolId: String(item.id || ''), schoolName: String(item.nama || '') });
+                        return;
+                    }
+                    ingest(item, ctx);
+                });
+                return;
+            }
+            if (typeof obj === 'object') {
+                if (Array.isArray(obj.users)) walk(obj.users, srcKey, {});
+                if (Array.isArray(obj.students)) walk(obj.students, srcKey, { assumedRole: 'siswa' });
+                if (Array.isArray(obj.siswa)) walk(obj.siswa, srcKey, { assumedRole: 'siswa' });
+                if (Array.isArray(obj.studentAccounts)) walk(obj.studentAccounts, srcKey, { assumedRole: 'siswa' });
+                if (Array.isArray(obj.classes)) walk(obj.classes, srcKey, {});
+                if (Array.isArray(obj.schools)) walk(obj.schools, srcKey, {});
+                Object.entries(obj).forEach(([k, v]) => {
+                    if (!Array.isArray(v) || v.length === 0) return;
+                    if (['users', 'students', 'siswa', 'studentAccounts', 'classes', 'schools'].includes(k)) return;
+                    if (v[0] && typeof v[0] === 'object' && (v[0].username || v[0].nama)) {
+                        const cm = classMeta.get(k);
+                        v.forEach(it => ingest(it, {
+                            assumedRole: /siswa|student/i.test(srcKey) ? 'siswa' : '',
+                            classId: cm ? k : (ctx.classId || ''),
+                            className: cm?.namaKelas || ctx.className || '',
+                            schoolId: cm?.schoolId || ctx.schoolId || ''
+                        }));
+                    }
+                });
+            }
+        };
+
+        try {
+            for (let i = 0; i < localStorage.length; i++) {
+                const k = localStorage.key(i) || '';
+                if (skipRx.test(k) || !/user|akun|siswa|student|class|kelas|school|sekolah|db|data/i.test(k)) continue;
+                const raw = localStorage.getItem(k);
+                if (!raw || (raw[0] !== '[' && raw[0] !== '{')) continue;
+                let parsed;
+                try { parsed = JSON.parse(raw); } catch { continue; }
+                const isExplicitStu = /siswa|student/i.test(k) && !/guru|admin|kepsek/i.test(k);
+                walk(parsed, k, isExplicitStu ? { assumedRole: 'siswa' } : {});
+            }
+        } catch (e) {}
+
+        const c = core();
+        if (c && typeof c.getStudentsForClass === 'function') {
+            classMeta.forEach((cm, cid) => {
+                (c.getStudentsForClass(cid) || []).forEach(sw => ingest(sw, {
+                    assumedRole: 'siswa',
+                    classId: cid,
+                    className: cm.namaKelas,
+                    schoolId: cm.schoolId,
+                    schoolName: cm.schoolName
+                }));
+            });
+        }
+
+        return Array.from(byKey.values());
+    }
+
+    function searchLocalStudentExact(uVal, pVal, preferClassId = '') {
+        const uLow = String(uVal || '').trim().toLowerCase();
+        const uNoZero = /^\d{4,}$/.test(uLow) ? uLow.replace(/^0+/, '') : '';
+        if (!uLow || !pVal) return { status: 'empty', account: null };
+
+        const accs = scanCleanLocalStudentAccounts();
+        const candidates = accs.filter(a => {
+            const au = String(a.username || '').trim().toLowerCase();
+            const an = String(a.nisn || '').trim().toLowerCase();
+            if (au === uLow) return true;
+            if (uNoZero && /^\d{4,}$/.test(au) && au.replace(/^0+/, '') === uNoZero) return true;
+            if (isValidNisn(an) && (an === uLow || (uNoZero && an.replace(/^0+/, '') === uNoZero))) return true;
+            return false;
+        });
+
+        if (candidates.length === 0) return { status: 'not_found', account: null };
+        const ordered = preferClassId
+            ? [...candidates].sort((a, b) => Number(b.classId === preferClassId) - Number(a.classId === preferClassId))
+            : candidates;
+
+        const hit = ordered.find(a => matchPasswordLoose(pVal, a.password));
+        if (hit) return { status: 'ok', account: hit };
+        return { status: 'wrong_password', account: ordered[0] };
+    }
+
     async function queryStudentAccountDirect(rawUser, rawPass, preferClassId = '') {
         const uTrim = String(rawUser || '').trim();
         const uNorm = uTrim.toLowerCase();
         const pTrim = String(rawPass || '').trim();
         if (!uNorm || !pTrim) return { status: 'empty' };
 
-        const orFilters = [`username_norm.eq.${encodeURIComponent(uNorm)}`, `nisn.eq.${encodeURIComponent(uTrim)}`];
+        const orFilters = [`username_norm.eq.${encodeURIComponent(uNorm)}`];
         if (/^\d{4,}$/.test(uTrim)) {
+            orFilters.push(`nisn.eq.${encodeURIComponent(uTrim)}`);
             const noZero = uTrim.replace(/^0+/, '');
             if (noZero && noZero !== uTrim) {
                 orFilters.push(`username_norm.eq.${encodeURIComponent(noZero)}`);
@@ -471,15 +646,24 @@
         return { status: 'wrong_password', row: ordered[0] };
     }
 
-    function searchLocalStudentFallback(uVal, pVal) {
-        if (typeof window.sl91InspectLogin !== 'function') return null;
-        const origLog = console.log;
-        const origTbl = console.table;
-        console.log = () => {};
-        console.table = () => {};
-        let list = [];
-        try { list = window.sl91InspectLogin(uVal) || []; } finally { console.log = origLog; console.table = origTbl; }
-        return list.find(a => matchPasswordLoose(pVal, a.password)) || null;
+    async function triggerCloudPullOnce(timeoutMs = 4500) {
+        try {
+            const hosts = [window.PortalCloudDB, window.EduCloudSync, window.CloudSync];
+            const names = ['forcePull', 'pullFromCloud', 'pullAll', 'pullNow', 'hydrateFromCloud', 'refreshFromCloud', 'pull'];
+            for (const h of hosts) {
+                if (!h || typeof h !== 'object') continue;
+                for (const fn of names) {
+                    if (typeof h[fn] === 'function') {
+                        await Promise.race([
+                            Promise.resolve(h[fn](true)).catch(() => {}),
+                            new Promise(r => setTimeout(r, timeoutMs))
+                        ]);
+                        return true;
+                    }
+                }
+            }
+        } catch (e) {}
+        return false;
     }
 
     // =========================================================
@@ -515,7 +699,7 @@
         const studentIds = new Set([stu.siswaId, stu.studentId, stu.id, stu.userId].filter(Boolean).map(String));
         const myName = normText(stu.nama);
         const myClass = normClassName(stu.className);
-        const myNisn = String(stu.nisn || '').trim().toLowerCase();
+        const myNisn = isValidNisn(stu.nisn) ? String(stu.nisn).trim().toLowerCase() : '';
 
         const c = core();
         const allTests = getAllTestsMerged();
@@ -634,10 +818,8 @@
     // =========================================================
     function shouldShowStudentOverlay() {
         const p = getHashPath();
-        // KUNCI KETAT: hanya tampil di #/siswa/dashboard, #/siswa/portal, #/siswa (TIDAK PERNAH di #/ atau #/login!)
         if (!isStudentDashboardRoute(p)) return false;
-        const stu = getAnyStudentSession();
-        return Boolean(stu);
+        return Boolean(getAnyStudentSession());
     }
 
     function closeOverlay() {
@@ -659,14 +841,6 @@
 
         const stu = getAnyStudentSession();
         if (!stu) return false;
-
-        try {
-            localStorage.removeItem(LEGACY_LEAKED_KEY);
-            const j = JSON.stringify(stu);
-            nativeSetItem.call(window.localStorage, DIRECT_SESSION_KEY, j);
-            nativeSetItem.call(window.localStorage, 'edusmart_session', j);
-            nativeSetItem.call(window.localStorage, 'session', j);
-        } catch (e) {}
 
         const snap = buildStudentDataSnapshot(stu);
         const { pendingTests, finishedTests, grades } = snap;
@@ -908,6 +1082,7 @@
 
     function enterStudentPortalNow(rawAccObj, showWelcomeToast = true) {
         const sessObj = saveDirectStudentSession(rawAccObj);
+        state.pendingLoginUser = '';
         if (showWelcomeToast && typeof window.showToast === 'function') {
             window.showToast(`✅ Selamat datang, ${sessObj.nama}!`, 'success');
         }
@@ -927,15 +1102,6 @@
     };
 
     window.sb92OpenTest = function (testId) {
-        const stu = getAnyStudentSession();
-        if (stu) {
-            try {
-                const j = JSON.stringify(stu);
-                nativeSetItem.call(window.localStorage, DIRECT_SESSION_KEY, j);
-                nativeSetItem.call(window.localStorage, 'edusmart_session', j);
-                nativeSetItem.call(window.localStorage, 'session', j);
-            } catch (e) {}
-        }
         closeOverlay();
         const route = `/siswa/tes-bank/${encodeURIComponent(testId)}`;
         if (window._bk78State) window._bk78State.cbtSession = null;
@@ -954,20 +1120,7 @@
         if (shouldShowStudentOverlay()) renderStudentOverlay();
 
         try {
-            const hosts = [window.PortalCloudDB, window.EduCloudSync, window.CloudSync];
-            const names = ['forcePull', 'pullFromCloud', 'pullAll', 'pullNow', 'hydrateFromCloud', 'refreshFromCloud', 'pull'];
-            for (const h of hosts) {
-                if (!h || typeof h !== 'object') continue;
-                for (const fn of names) {
-                    if (typeof h[fn] === 'function') {
-                        await Promise.race([
-                            Promise.resolve(h[fn](true)).catch(() => {}),
-                            new Promise(r => setTimeout(r, 4500))
-                        ]);
-                        break;
-                    }
-                }
-            }
+            await triggerCloudPullOnce(4500);
 
             const sid = encodeURIComponent(String(stu.siswaId || stu.id || ''));
             if (sid) {
@@ -983,7 +1136,7 @@
                 window.showToast('✓ Daftar tes & nilai terbaru berhasil diperiksa.', 'success');
             }
         } catch (e) {
-            console.warn('[Tahap 92.3 - Refresh Siswa]', e);
+            console.warn('[Tahap 92.5 - Refresh Siswa]', e);
         } finally {
             state.isPulling = false;
             if (shouldShowStudentOverlay()) renderStudentOverlay();
@@ -992,16 +1145,162 @@
 
     window.sb92LogoutStudent = function () {
         if (!confirm('Keluar dari akun siswa saat ini?')) return;
-        clearDirectStudentSession();
+        clearDirectStudentSession(true);
         window.location.hash = '#/';
         setTimeout(() => window.location.reload(), 100);
     };
 
     // =========================================================
-    // 7. CEGAT CRASH ROUTE #/siswa/dashboard & FALLBACK SUPABASE LOGIN
+    // 7. LOGIN SISWA LANGSUNG (STRICT MATCH, TANPA BALAPAN app.js)
     // =========================================================
+    function isStudentLoginForm(container) {
+        const p = getHashPath().toLowerCase();
+        if (p.includes('admin') || p.includes('kepsek') || p.includes('guru')) return false;
+        if (p.includes('siswa') || p.includes('student')) return true;
+        const cardText = ((container?.closest('.login-card, .card, section') || container)?.textContent || '').toLowerCase();
+        if (cardText.includes('login siswa') || cardText.includes('cek akun siswa') || cardText.includes('akun siswa dibuat')) {
+            return true;
+        }
+        const activeTab = document.querySelector('#app .active, #app [aria-selected="true"]');
+        if (activeTab && /siswa|student/i.test(activeTab.textContent || '')) return true;
+        return false;
+    }
+
+    function readFormCreds(container) {
+        const uInp = container?.querySelector('input[type="text"], input[type="email"], input:not([type])');
+        const pInp = container?.querySelector('input[type="password"], input[data-sl91-pwd="1"]');
+        const uVal = uInp ? String(uInp.value || '').trim() : '';
+        const pVal = pInp ? String(pInp.value || '').trim() : '';
+        if (uInp && uInp.value !== uVal) uInp.value = uVal;
+        if (pInp && pInp.value !== pVal) pInp.value = pVal;
+        return { uVal, pVal };
+    }
+
+    async function runStrictStudentLogin(uVal, pVal) {
+        if (state.loggingIn || !uVal || !pVal) return;
+        state.loggingIn = true;
+        state.lastLoginAttemptAt = Date.now();
+        state.pendingLoginUser = uVal.toLowerCase();
+
+        // Hapus tuntas bekas sesi akun B sebelum memverifikasi akun A!
+        if (typeof window.sf94PrepareFreshLogin === 'function') {
+            window.sf94PrepareFreshLogin(uVal);
+        }
+        clearDirectStudentSession(false);
+
+        try {
+            // 1. Cek langsung tabel Supabase portal_student_accounts (< 0,5 detik)
+            const sbRes = await queryStudentAccountDirect(uVal, pVal);
+            if (sbRes.status === 'ok' && sbRes.row) {
+                enterStudentPortalNow(sbRes.row, true);
+                return;
+            }
+            if (sbRes.status === 'wrong_password') {
+                if (typeof window.showToast === 'function') {
+                    window.showToast(`🔑 Username "${uVal}" ditemukan, tetapi kata sandi belum cocok. Klik ikon 👁️ untuk cek ketikan.`, 'warning');
+                }
+                return;
+            }
+
+            // 2. Fallback: cek daftar akun siswa lokal (pencocokan persis username/NISN saja)
+            let localRes = searchLocalStudentExact(uVal, pVal);
+            if (localRes.status === 'not_found') {
+                await triggerCloudPullOnce(4500);
+                localRes = searchLocalStudentExact(uVal, pVal);
+            }
+
+            if (localRes.status === 'ok' && localRes.account) {
+                enterStudentPortalNow(localRes.account, true);
+                return;
+            }
+            if (localRes.status === 'wrong_password') {
+                if (typeof window.showToast === 'function') {
+                    window.showToast(`🔑 Username "${uVal}" ditemukan, tetapi kata sandi belum cocok. Klik ikon 👁️ untuk cek ketikan.`, 'warning');
+                }
+                return;
+            }
+
+            if (typeof window.showToast === 'function') {
+                window.showToast(`⚠️ Akun siswa "${uVal}" tidak ditemukan. Pastikan Guru Kelas sudah menekan "🚀 Migrasi Akun ke Tabel Supabase".`, 'warning');
+            }
+        } finally {
+            state.loggingIn = false;
+        }
+    }
+
+    function handleLoginFormAction(container, event) {
+        if (document.getElementById('sb92-portal-overlay')) return;
+        const { uVal, pVal } = readFormCreds(container);
+        if (!uVal || !pVal) return;
+
+        silenceTahap91LoginLoop();
+
+        if (isStudentLoginForm(container)) {
+            // Cegat penuh khusus Login Siswa -> tidak ada balapan dengan app.js dan tidak mungkin lari ke akun B!
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            runStrictStudentLogin(uVal, pVal);
+            return;
+        }
+
+        // Form login Staff (Guru/Admin/Kepsek): biarkan app.js memproses, cukup siapkan firewall bersih
+        state.lastLoginAttemptAt = Date.now();
+        state.pendingLoginUser = uVal.toLowerCase();
+        if (typeof window.sf94PrepareFreshLogin === 'function') {
+            window.sf94PrepareFreshLogin(uVal);
+        }
+    }
+
+    document.addEventListener('submit', (event) => {
+        const formEl = event.target;
+        if (!formEl || !formEl.querySelector('input[type="password"], input[data-sl91-pwd="1"]')) return;
+        handleLoginFormAction(formEl, event);
+    }, true);
+
+    document.addEventListener('click', (event) => {
+        const btn = event.target?.closest?.('button');
+        if (!btn || btn.classList.contains('sl91-eye-btn')) return;
+        if (!/masuk/i.test((btn.textContent || '').trim())) return;
+        const box = btn.closest('form, .login-card, .card, section');
+        if (!box || !box.querySelector('input[type="password"], input[data-sl91-pwd="1"]')) return;
+        handleLoginFormAction(box, event);
+    }, true);
+
+    async function handleMagicDirectRoute() {
+        const full = String(window.location.hash || '').replace(/^#/, '');
+        if (!full.toLowerCase().startsWith('/siswa/magic')) return false;
+        const qIdx = full.indexOf('?');
+        if (qIdx === -1) return false;
+        const token = new URLSearchParams(full.slice(qIdx + 1)).get('m') || '';
+        if (!token) return false;
+
+        try {
+            let b64 = token.replace(/-/g, '+').replace(/_/g, '/');
+            while (b64.length % 4) b64 += '=';
+            const payload = JSON.parse(decodeURIComponent(escape(atob(b64))));
+            if (!payload?.u || !payload?.p) return false;
+
+            if (typeof window.sf94PrepareFreshLogin === 'function') {
+                window.sf94PrepareFreshLogin(payload.u);
+            }
+            clearDirectStudentSession(false);
+
+            const res = await queryStudentAccountDirect(payload.u, payload.p, payload.c || '');
+            if (res.status === 'ok' && res.row) {
+                enterStudentPortalNow(res.row, true);
+                return true;
+            }
+            const localRes = searchLocalStudentExact(payload.u, payload.p, payload.c || '');
+            if (localRes.status === 'ok' && localRes.account) {
+                enterStudentPortalNow(localRes.account, true);
+                return true;
+            }
+        } catch (e) {}
+        return false;
+    }
+
     function installSafeStudentRouteGuard() {
-        if (typeof window.handleRouteChange === 'function' && !window.handleRouteChange._isSb923Wrapped) {
+        if (typeof window.handleRouteChange === 'function' && !window.handleRouteChange._isSb925Wrapped) {
             const origRoute = window.handleRouteChange;
             window.handleRouteChange = function (...args) {
                 const p = getHashPath();
@@ -1025,102 +1324,13 @@
                     throw err;
                 }
             };
-            window.handleRouteChange._isSb923Wrapped = true;
+            window.handleRouteChange._isSb925Wrapped = true;
             state.routeWrapped = true;
         }
     }
 
-    function readFormCreds(container) {
-        const uInp = container?.querySelector('input[type="text"], input[type="email"], input:not([type])');
-        const pInp = container?.querySelector('input[type="password"], input[data-sl91-pwd="1"]');
-        const uVal = uInp ? String(uInp.value || '').trim() : '';
-        const pVal = pInp ? String(pInp.value || '').trim() : '';
-        if (uInp && uInp.value !== uVal) uInp.value = uVal;
-        if (pInp && pInp.value !== pVal) pInp.value = pVal;
-        return { uVal, pVal };
-    }
-
-    async function fallbackSupabaseDirectAfterSubmit(uVal, pVal) {
-        if (state.loggingIn || !uVal || !pVal) return;
-        state.loggingIn = true;
-        try {
-            await new Promise(r => setTimeout(r, 550));
-            if (getStaffSessionActive()) return;
-            if (getAnyStudentSession()) {
-                if (!isStudentDashboardRoute(getHashPath())) window.location.hash = '#/siswa/dashboard';
-                renderStudentOverlay();
-                return;
-            }
-
-            const res = await queryStudentAccountDirect(uVal, pVal);
-            if (res.status === 'ok' && res.row) {
-                enterStudentPortalNow(res.row, true);
-                return;
-            }
-            const localHit = searchLocalStudentFallback(uVal, pVal);
-            if (localHit) {
-                enterStudentPortalNow(localHit, true);
-            }
-        } finally {
-            state.loggingIn = false;
-        }
-    }
-
-    document.addEventListener('submit', (event) => {
-        if (document.getElementById('sb92-portal-overlay')) return;
-        const formEl = event.target;
-        if (!formEl || !formEl.querySelector('input[type="password"], input[data-sl91-pwd="1"]')) return;
-        const { uVal, pVal } = readFormCreds(formEl);
-        if (!uVal || !pVal) return;
-        state.lastLoginAttemptAt = Date.now();
-        silenceTahap91LoginLoop();
-        fallbackSupabaseDirectAfterSubmit(uVal, pVal);
-    }, true);
-
-    document.addEventListener('click', (event) => {
-        if (document.getElementById('sb92-portal-overlay')) return;
-        const btn = event.target?.closest?.('button');
-        if (!btn || btn.classList.contains('sl91-eye-btn')) return;
-        if (!/masuk/i.test((btn.textContent || '').trim())) return;
-        const box = btn.closest('form, .login-card, .card, section, #app');
-        if (!box || !box.querySelector('input[type="password"], input[data-sl91-pwd="1"]')) return;
-        const { uVal, pVal } = readFormCreds(box);
-        if (!uVal || !pVal) return;
-        state.lastLoginAttemptAt = Date.now();
-        silenceTahap91LoginLoop();
-        fallbackSupabaseDirectAfterSubmit(uVal, pVal);
-    }, true);
-
-    async function handleMagicDirectRoute() {
-        const full = String(window.location.hash || '').replace(/^#/, '');
-        if (!full.toLowerCase().startsWith('/siswa/magic')) return false;
-        const qIdx = full.indexOf('?');
-        if (qIdx === -1) return false;
-        const token = new URLSearchParams(full.slice(qIdx + 1)).get('m') || '';
-        if (!token) return false;
-
-        try {
-            let b64 = token.replace(/-/g, '+').replace(/_/g, '/');
-            while (b64.length % 4) b64 += '=';
-            const payload = JSON.parse(decodeURIComponent(escape(atob(b64))));
-            if (!payload?.u || !payload?.p) return false;
-
-            const res = await queryStudentAccountDirect(payload.u, payload.p, payload.c || '');
-            if (res.status === 'ok' && res.row) {
-                enterStudentPortalNow(res.row, true);
-                return true;
-            }
-            const localHit = searchLocalStudentFallback(payload.u, payload.p);
-            if (localHit) {
-                enterStudentPortalNow(localHit, true);
-                return true;
-            }
-        } catch (e) {}
-        return false;
-    }
-
     // =========================================================
-    // 8. MIGRASI 1-KLIK AKUN SISWA GURU -> TABEL SUPABASE
+    // 8. MIGRASI 1-KLIK AKUN SISWA BERSIH KE TABEL SUPABASE
     // =========================================================
     function collectTeacherClassStudentsForSupabase() {
         const c = core();
@@ -1128,15 +1338,7 @@
         if (!c || !sess) return [];
         const { school, allowedClasses } = c.getSchoolAndClasses(sess);
 
-        let scannedAll = [];
-        if (typeof window.sl91InspectLogin === 'function') {
-            const origLog = console.log;
-            const origTbl = console.table;
-            console.log = () => {};
-            console.table = () => {};
-            try { scannedAll = window.sl91InspectLogin('') || []; } finally { console.log = origLog; console.table = origTbl; }
-        }
-
+        const scannedAll = scanCleanLocalStudentAccounts();
         const rowsByKey = new Map();
         const allowedIdSet = new Set(allowedClasses.map(cl => String(cl.id)));
 
@@ -1147,7 +1349,8 @@
             const cid = String(acc.classId || '');
             const sid = String(acc.schoolId || school?.id || '');
             const stuId = String(acc.siswaId || acc.id || u);
-            const studentKey = `${sid || 'sch'}::${cid || 'cls'}::${stuId}`;
+            // Gunakan username_norm di student_key agar 2 siswa berbeda mustahil saling menimpa!
+            const studentKey = `${sid || 'sch'}::${cid || 'cls'}::${u.toLowerCase()}`;
 
             rowsByKey.set(studentKey, {
                 student_key: studentKey,
@@ -1157,7 +1360,7 @@
                 class_name: String(acc.className || allowedClasses.find(cl => String(cl.id) === cid)?.namaKelas || ''),
                 student_id: stuId,
                 nama: String(acc.nama || u).trim(),
-                nisn: String(acc.nisn || '').trim(),
+                nisn: isValidNisn(acc.nisn) ? String(acc.nisn).trim() : '',
                 username: u,
                 username_norm: u.toLowerCase(),
                 password: p,
@@ -1203,6 +1406,12 @@
                 return { ok: false, count: 0 };
             }
 
+            // Bersihkan baris lama milik kelas ini terlebih dahulu agar tidak ada sisa baris hasil migrasi korup lama
+            const cIds = Array.from(new Set(payloadRows.map(r => r.class_id).filter(Boolean)));
+            for (const cid of cIds) {
+                await sbRest('DELETE', TBL_ACCOUNTS, `class_id=eq.${encodeURIComponent(cid)}`);
+            }
+
             const res = await sbRest(
                 'POST',
                 TBL_ACCOUNTS,
@@ -1213,15 +1422,15 @@
 
             if (!res.ok) {
                 if (!silent && typeof window.showToast === 'function') {
-                    window.showToast(`❌ Gagal migrasi ke Supabase: ${res.error}. Pastikan SQL Tahap 92 sudah dijalankan.`, 'warning');
+                    window.showToast(`❌ Gagal migrasi ke Supabase: ${res.error}.`, 'warning');
                 }
                 return { ok: false, count: 0, error: res.error };
             }
 
             const clk = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
-            state.lastMigratedInfo = `${payloadRows.length} akun aktif di tabel Supabase (${clk})`;
+            state.lastMigratedInfo = `${payloadRows.length} akun bersih di Supabase (${clk})`;
             if (!silent && typeof window.showToast === 'function') {
-                window.showToast(`🚀 Sukses! ${payloadRows.length} akun siswa tersimpan ke tabel Supabase!`, 'success');
+                window.showToast(`🚀 Sukses! ${payloadRows.length} akun siswa dimigrasi bersih ke tabel Supabase!`, 'success');
             }
             state.lastGuruBarSig = '';
             injectGuruMigrationButton();
@@ -1392,8 +1601,7 @@
     }
 
     function installCbtDirectHooks() {
-        if (state.cbtHooksInstalled) return;
-        if (typeof window.bk78SubmitStudentCbt !== 'function') return;
+        if (state.cbtHooksInstalled || typeof window.bk78SubmitStudentCbt !== 'function') return;
 
         if (!window.bk78SubmitStudentCbt._isSb92Wrapped) {
             const origSubmit = window.bk78SubmitStudentCbt;
@@ -1461,26 +1669,27 @@
     // =========================================================
     // 10. DIAGNOSTIK & INISIALISASI
     // =========================================================
-    window.sb92Inspect = async function () {
+    window.sb92Inspect = async function (checkUsername = '') {
         const creds = getSupabaseCreds();
-        const accRes = creds ? await sbRest('GET', TBL_ACCOUNTS, 'select=student_key,nama,username,class_name&limit=5') : { ok: false, error: 'No creds' };
-        const subRes = creds ? await sbRest('GET', TBL_SUBMISSIONS, 'select=submission_key,student_name,nilai&limit=5') : { ok: false, error: 'No creds' };
+        const qs = checkUsername
+            ? `select=student_key,nama,username,class_name,nisn&username_norm=eq.${encodeURIComponent(String(checkUsername).trim().toLowerCase())}&limit=10`
+            : 'select=student_key,nama,username,class_name&limit=10';
+        const accRes = creds ? await sbRest('GET', TBL_ACCOUNTS, qs) : { ok: false, error: 'No creds' };
         const stu = getAnyStudentSession();
-        const info = {
-            versiScript: '92.3 (Anti-Bocor Cloud)',
-            keySesiLokal: DIRECT_SESSION_KEY,
-            keyBocorLamaAda: localStorage.getItem(LEGACY_LEAKED_KEY) !== null,
-            tabelAkunSiswaSiap: accRes.ok ? `YA (sampel ${accRes.data?.length || 0} baris)` : `BELUM (${accRes.error})`,
-            tabelJawabanCbtSiap: subRes.ok ? `YA (sampel ${subRes.data?.length || 0} baris)` : `BELUM (${subRes.error})`,
-            sesiSiswaAktif: stu ? `${stu.nama} (${stu.className || stu.classId})` : 'Tidak',
+        console.log('=== DIAGNOSTIK TAHAP 92.5 (STRICT STUDENT LOGIN) ===');
+        console.table([{
+            versiScript: '92.5 (Strict Login Match)',
+            sesiAktifSekarang: stu ? `${stu.nama} (${stu.username})` : '(belum login)',
+            hasilCekSupabase: accRes.ok ? `${accRes.data?.length || 0} baris cocok` : `ERROR: ${accRes.error}`,
             overlayTampil: Boolean(document.getElementById('sb92-portal-overlay'))
-        };
-        console.table([info]);
-        return { info, lastAppError: window._sb92LastAppError || null };
+        }]);
+        if (accRes.ok && Array.isArray(accRes.data) && accRes.data.length > 0) {
+            console.table(accRes.data);
+        }
+        return { stu, supabaseRows: accRes.data };
     };
 
     window.addEventListener('hashchange', (event) => {
-        purgeLeakedCloudSession();
         silenceTahap91LoginLoop();
         installSafeStudentRouteGuard();
         const p = getHashPath().toLowerCase();
@@ -1503,7 +1712,6 @@
     }, true);
 
     window.addEventListener('DOMContentLoaded', () => {
-        purgeLeakedCloudSession();
         silenceTahap91LoginLoop();
         installSafeStudentRouteGuard();
         installCbtDirectHooks();
@@ -1526,7 +1734,6 @@
         obs.observe(document.body, { childList: true, subtree: true });
 
         setTimeout(() => {
-            purgeLeakedCloudSession();
             silenceTahap91LoginLoop();
             installSafeStudentRouteGuard();
             installCbtDirectHooks();
@@ -1545,7 +1752,6 @@
     });
 
     window.addEventListener('load', () => {
-        purgeLeakedCloudSession();
         installSafeStudentRouteGuard();
         if (shouldShowStudentOverlay() && !document.getElementById('sb92-portal-overlay')) {
             renderStudentOverlay();
