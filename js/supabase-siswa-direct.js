@@ -1,16 +1,18 @@
 /* =========================================================
-   TAHAP 92: SUPABASE DIRECT STUDENT ACCOUNTS & CBT SUBMISSIONS
-   + PORTAL SISWA ANTI-MENTAL (js/supabase-siswa-direct.js)
-   - NON-DESTRUKTIF: TANPA MEMBONGKAR js/app.js & FILE LAMA
-   - DIRECT REST QUERY KE public.portal_student_accounts (< 0.5 dtk)
+   TAHAP 92.1: SUPABASE DIRECT STUDENT ACCOUNTS & CBT SUBMISSIONS
+   + PORTAL SISWA OVERLAY MANDIRI DI LUAR #app (ANTI-MENTAL 100%)
+   (js/supabase-siswa-direct.js)
+   - NON-DESTRUKTIF: TIDAK PERLU UBAH js/app.js, index.html, style.css
+   - MERENDER PORTAL SISWA DI document.body (DI LUAR #app) -> KEBAL TIMPA
+   - MENONAKTIFKAN KONFLIK RELOAD LOOP TAHAP 91.1 OTOMATIS
+   - TANGKAP SEMUA LOGIN SISWA (SUPABASE DIRECT + LOKAL + BAWAAN app.js)
+   - OTOMATIS SEMBUNYI SAAT MENGERJAKAN TES (#/siswa/tes-bank/...)
    - DIRECT ROW UPSERT KE public.portal_cbt_submissions (ANTI TIMPA)
-   - PORTAL SISWA MANDIRI (#/siswa/portal) ANTI-BOUNCE ROUTER
-   - MIGRASI 1-KLIK AKUN SISWA DARI BROWSER GURU KE SUPABASE
-   - AUTO-PULL JAWABAN CBT DIRECT DI HALAMAN ANALISIS NILAI GURU
+   - MIGRASI 1-KLIK AKUN SISWA GURU -> public.portal_student_accounts
    - DIAGNOSTIK 1-BARIS DI CONSOLE: sb92Inspect()
    ========================================================= */
 
-(function initSupabaseSiswaDirectTahap92() {
+(function initSupabaseSiswaDirectTahap92_1() {
     if (window._sb92Initialized) return;
     window._sb92Initialized = true;
 
@@ -21,16 +23,91 @@
     const state = {
         loggingIn: false,
         migrating: false,
+        activeTab: 'aktif',     // 'aktif' | 'selesai' | 'nilai'
+        filterMapel: 'all',
+        isPulling: false,
+        lastCheckText: '',
+        lastPullAt: 0,
         lastMigratedInfo: '',
         lastPullTestKey: '',
         lastPullTestAt: 0,
         cbtHooksInstalled: false,
-        lastGuruBarSig: ''
+        lastGuruBarSig: '',
+        lastCapturedStudentSess: null,
+        pollTimer: 0
     };
     window._sb92State = state;
 
+    // Matikan loop login/reload dari Tahap 91.1 agar tidak bentrok (ikon 👁️ & Kartu QR tetap aktif!)
+    function silenceTahap91LoginLoop() {
+        if (window._sl91State && typeof window._sl91State === 'object') {
+            window._sl91State.rescuing = true;
+            window._sl91State.magicRunning = true;
+        }
+    }
+    silenceTahap91LoginLoop();
+
     // =========================================================
-    // 1. KONEKSI REST SUPABASE OTOMATIS (BACA cloud-config.js)
+    // 1. INJEKSI CSS OVERLAY MANDIRI (TANPA PERLU EDIT style.css)
+    // =========================================================
+    function ensureOverlayStyles() {
+        if (document.getElementById('sb92-overlay-css')) return;
+        const style = document.createElement('style');
+        style.id = 'sb92-overlay-css';
+        style.textContent = `
+            body.sb92-overlay-open {
+                overflow: hidden !important;
+                padding-top: 0 !important;
+            }
+            body.sb92-overlay-open #sph85-bar-root {
+                display: none !important;
+            }
+            #sb92-portal-overlay {
+                position: fixed;
+                inset: 0;
+                z-index: 1250;
+                background: #f1f5f9;
+                overflow-y: auto;
+                -webkit-overflow-scrolling: touch;
+                font-family: inherit;
+                color: #0f172a;
+            }
+            .sb92-top-alert {
+                background: linear-gradient(135deg, #1d4ed8, #4f46e5);
+                color: #ffffff;
+                padding: 10px 16px;
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 10px;
+                flex-wrap: wrap;
+                border-radius: 13px;
+                margin-bottom: 14px;
+                box-shadow: 0 6px 18px rgba(37, 99, 235, 0.22);
+            }
+            .sb92-top-alert strong { display: block; font-size: 0.92rem; }
+            .sb92-top-alert span   { font-size: 0.77rem; opacity: 0.92; }
+            .sb92-top-cta {
+                padding: 8px 15px;
+                border-radius: 10px;
+                border: none;
+                background: #ffffff;
+                color: #1d4ed8;
+                font-size: 0.82rem;
+                font-weight: 800;
+                cursor: pointer;
+                box-shadow: 0 2px 8px rgba(15, 23, 42, 0.16);
+            }
+            .sb92-top-cta:hover { background: #eff6ff; }
+            @media print {
+                #sb92-portal-overlay { display: none !important; }
+            }
+        `;
+        document.head.appendChild(style);
+    }
+
+    // =========================================================
+    // 2. KONEKSI REST SUPABASE OTOMATIS (BACA cloud-config.js)
     // =========================================================
     function getSupabaseCreds() {
         const cfg = window.PORTAL_CLOUD_CONFIG || window.CLOUD_CONFIG || window.SUPABASE_CONFIG || {};
@@ -83,7 +160,7 @@
     }
 
     // =========================================================
-    // 2. HELPER UMUM & SESI DIRECT SISWA (ANTI-MENTAL)
+    // 3. HELPER UMUM, NORMALISASI & MANAJEMEN SESI SISWA
     // =========================================================
     function core() {
         return window.GuruAsesmenCore || null;
@@ -103,66 +180,130 @@
         return (String(window.location.hash || '').replace(/^#/, '').split('?')[0] || '/').trim();
     }
 
-    function getDirectStudentSession() {
-        try {
-            const raw = localStorage.getItem(DIRECT_SESSION_KEY);
-            if (!raw) return null;
-            const obj = JSON.parse(raw);
-            if (obj && obj.role === 'siswa' && (obj.username || obj.siswaId || obj.nama)) return obj;
-        } catch (e) {}
-        return null;
+    function todayISO() {
+        const d = new Date();
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     }
 
-    function getAnyActiveRole() {
+    function formatTanggalId(iso) {
+        const m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (!m) return String(iso || '-');
+        const bln = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+        return `${parseInt(m[3], 10)} ${bln[parseInt(m[2], 10) - 1] || m[2]} ${m[1]}`;
+    }
+
+    function formatClock(isoStr) {
+        if (!isoStr) return '-';
+        try {
+            const d = new Date(isoStr);
+            if (isNaN(d.getTime())) return '-';
+            return d.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+        } catch (e) {
+            return '-';
+        }
+    }
+
+    function normText(str) {
+        return String(str || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+    }
+
+    function normClassName(str) {
+        let s = normText(str).replace(/\bkelas\b/g, '').replace(/\bkls\b/g, '').trim();
+        [[/\bvi\b/g, '6'], [/\bv\b/g, '5'], [/\biv\b/g, '4'], [/\biii\b/g, '3'], [/\bii\b/g, '2'], [/\bi\b/g, '1']]
+            .forEach(([rx, num]) => { s = s.replace(rx, num); });
+        return s.replace(/\s+/g, '');
+    }
+
+    function readRaw(key, fallback) {
+        try {
+            if (typeof EduDB !== 'undefined' && typeof EduDB.getRaw === 'function') {
+                const v = EduDB.getRaw(key, null);
+                if (v !== null && v !== undefined) return v;
+            }
+            const raw = localStorage.getItem('edusmart_' + key) || localStorage.getItem(key);
+            return raw ? JSON.parse(raw) : fallback;
+        } catch (e) {
+            return fallback;
+        }
+    }
+
+    function isStudentRole(r) {
+        const s = String(r || '').toLowerCase().trim();
+        return s === 'siswa' || s === 'student';
+    }
+
+    function isStaffRole(r) {
+        const s = String(r || '').toLowerCase().trim();
+        return ['admin', 'guru', 'guru_kelas', 'guru_mapel', 'kepsek', 'kepala_sekolah', 'operator'].includes(s);
+    }
+
+    function getStaffSessionActive() {
         try {
             if (typeof window.PortalCloudDB?.isAdminSession === 'function' && window.PortalCloudDB.isAdminSession()) {
-                return 'admin';
+                return true;
             }
             for (const k of ['edusmart_session', 'session']) {
                 const raw = localStorage.getItem(k);
                 if (!raw) continue;
                 const obj = JSON.parse(raw);
-                if (obj?.role) return String(obj.role).toLowerCase().trim();
+                if (obj && isStaffRole(obj.role || obj.peran)) return true;
             }
         } catch (e) {}
-        return '';
+        return false;
     }
 
-    function saveDirectStudentSession(row) {
-        const nowIso = new Date().toISOString();
-        const sessObj = {
-            role: 'siswa',
-            userId: row.student_id || row.student_key,
-            id: row.student_id || row.student_key,
-            siswaId: row.student_id || row.student_key,
-            studentId: row.student_id || row.student_key,
-            nama: row.nama || row.username,
-            name: row.nama || row.username,
-            username: row.username || '',
-            nisn: row.nisn || '',
-            classId: row.class_id || '',
-            kelasId: row.class_id || '',
-            className: row.class_name || '',
-            namaKelas: row.class_name || '',
-            schoolId: row.school_id || '',
-            schoolName: row.school_name || '',
-            source: 'supabase_direct_92',
-            loginAt: nowIso
-        };
-
-        const json = JSON.stringify(sessObj);
-        [DIRECT_SESSION_KEY, 'edusmart_session', 'session', 'portal_session'].forEach(k => {
-            try { localStorage.setItem(k, json); } catch (e) {}
-        });
+    function getDirectStudentSession() {
         try {
-            if (typeof EduDB !== 'undefined' && typeof EduDB.setSession === 'function') {
-                EduDB.setSession(sessObj);
-            }
+            const raw = localStorage.getItem(DIRECT_SESSION_KEY);
+            if (!raw) return null;
+            const obj = JSON.parse(raw);
+            if (obj && isStudentRole(obj.role || obj.peran) && (obj.username || obj.siswaId || obj.nama)) return obj;
+        } catch (e) {}
+        return null;
+    }
+
+    function normalizeStudentSessionObject(rawObj) {
+        const id = String(rawObj.student_id || rawObj.siswaId || rawObj.studentId || rawObj.id || rawObj.userId || rawObj.student_key || rawObj.username || '').trim();
+        const nama = String(rawObj.nama || rawObj.name || rawObj.fullName || rawObj.username || 'Siswa').trim();
+        const classId = String(rawObj.class_id || rawObj.classId || rawObj.kelasId || rawObj.idKelas || '').trim();
+        const className = String(rawObj.class_name || rawObj.className || rawObj.namaKelas || rawObj.kelas || '').trim();
+        const schoolId = String(rawObj.school_id || rawObj.schoolId || rawObj.sekolahId || '').trim();
+        const schoolName = String(rawObj.school_name || rawObj.schoolName || rawObj.namaSekolah || '').trim();
+
+        return {
+            role: 'siswa',
+            userId: id,
+            id,
+            siswaId: id,
+            studentId: id,
+            nama,
+            name: nama,
+            username: String(rawObj.username || '').trim(),
+            nisn: String(rawObj.nisn || rawObj.nis || '').trim(),
+            classId,
+            kelasId: classId,
+            className,
+            namaKelas: className,
+            schoolId,
+            schoolName,
+            source: rawObj.source || 'supabase_direct_92',
+            loginAt: rawObj.loginAt || new Date().toISOString()
+        };
+    }
+
+    function saveDirectStudentSession(rawObj) {
+        const sessObj = normalizeStudentSessionObject(rawObj);
+        const json = JSON.stringify(sessObj);
+        try {
+            localStorage.setItem(DIRECT_SESSION_KEY, json);
+            localStorage.setItem('edusmart_session', json);
+            localStorage.setItem('session', json);
         } catch (e) {}
         return sessObj;
     }
 
     function clearDirectStudentSession() {
+        state.lastCapturedStudentSess = null;
         [DIRECT_SESSION_KEY, 'edusmart_session', 'session', 'portal_session'].forEach(k => {
             try { localStorage.removeItem(k); } catch (e) {}
         });
@@ -171,6 +312,7 @@
                 EduDB.clearSession();
             }
         } catch (e) {}
+        closeOverlay();
     }
 
     function matchPasswordLoose(inputRaw, storedRaw) {
@@ -184,8 +326,43 @@
         return false;
     }
 
+    function isLoginFormVisibleInApp() {
+        const appEl = document.getElementById('app');
+        if (!appEl) return true;
+        const pwd = appEl.querySelector('input[type="password"], input[data-sl91-pwd="1"]');
+        if (!pwd) return false;
+        const r = pwd.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+    }
+
+    // Tangkap sesi siswa yang ditulis oleh js/app.js sendiri (meski 10ms kemudian dihapus/mental!)
+    if (!Storage.prototype.setItem._isSb92SetItemWrapped) {
+        const origSetItem = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (key, val) {
+            const res = origSetItem.call(this, key, val);
+            try {
+                if (this === window.localStorage && key !== DIRECT_SESSION_KEY && /sess|user/i.test(String(key || ''))) {
+                    const s = String(val || '');
+                    if (s.startsWith('{') && s.includes('"role"')) {
+                        const obj = JSON.parse(s);
+                        if (obj && isStaffRole(obj.role || obj.peran)) {
+                            // Guru/Admin/Kepsek baru login -> bersihkan sesi siswa bila ada
+                            origSetItem.call(this, DIRECT_SESSION_KEY, '');
+                            localStorage.removeItem(DIRECT_SESSION_KEY);
+                            closeOverlay();
+                        } else if (obj && isStudentRole(obj.role || obj.peran)) {
+                            state.lastCapturedStudentSess = normalizeStudentSessionObject({ ...obj, source: 'app_session_captured' });
+                        }
+                    }
+                }
+            } catch (e) {}
+            return res;
+        };
+        Storage.prototype.setItem._isSb92SetItemWrapped = true;
+    }
+
     // =========================================================
-    // 3. DIRECT QUERY LOGIN SISWA KE TABEL SUPABASE (< 0,5 DTK)
+    // 4. DIRECT QUERY LOGIN SISWA KE TABEL SUPABASE (< 0,5 DTK)
     // =========================================================
     async function queryStudentAccountDirect(rawUser, rawPass, preferClassId = '') {
         const uTrim = String(rawUser || '').trim();
@@ -204,85 +381,238 @@
 
         const qs = `select=*&or=(${orFilters.join(',')})&limit=10`;
         const res = await sbRest('GET', TBL_ACCOUNTS, qs);
+        if (!res.ok) return { status: 'table_error', error: res.error, httpStatus: res.status };
 
-        if (!res.ok) {
-            return { status: 'table_error', error: res.error, httpStatus: res.status };
-        }
         const rows = Array.isArray(res.data) ? res.data : [];
-        if (rows.length === 0) {
-            return { status: 'not_found' };
-        }
+        if (rows.length === 0) return { status: 'not_found' };
 
         const ordered = preferClassId
             ? [...rows].sort((a, b) => Number(b.class_id === preferClassId) - Number(a.class_id === preferClassId))
             : rows;
 
         const matched = ordered.find(r => matchPasswordLoose(pTrim, r.password));
-        if (matched) {
-            return { status: 'ok', row: matched };
-        }
+        if (matched) return { status: 'ok', row: matched };
         return { status: 'wrong_password', row: ordered[0] };
     }
 
+    function searchLocalStudentFallback(uVal, pVal) {
+        if (typeof window.sl91InspectLogin !== 'function') return null;
+        const origLog = console.log;
+        const origTbl = console.table;
+        console.log = () => {};
+        console.table = () => {};
+        let list = [];
+        try { list = window.sl91InspectLogin(uVal) || []; } finally { console.log = origLog; console.table = origTbl; }
+        const hit = list.find(a => matchPasswordLoose(pVal, a.password));
+        return hit || null;
+    }
+
     // =========================================================
-    // 4. PORTAL SISWA MANDIRI ANTI-MENTAL (#/siswa/portal)
+    // 5. PENGUMPUL TES AKTIF, RIWAYAT & DETAIL NILAI SISWA
     // =========================================================
-    async function pullStudentCloudAndSubmissions(stu) {
-        if (!stu) return;
-        // 1. Tarik daftar tes terbaru (guru_cbt_tests_v1) & rekap dari Cloud Sync
+    function getAllTestsMerged() {
+        const arr = [];
         try {
-            const hosts = [window.PortalCloudDB, window.EduCloudSync, window.CloudSync];
-            const names = ['forcePull', 'pullFromCloud', 'pullAll', 'pullNow', 'hydrateFromCloud', 'refreshFromCloud', 'pull'];
-            for (const h of hosts) {
-                if (!h || typeof h !== 'object') continue;
-                for (const fn of names) {
-                    if (typeof h[fn] === 'function') {
-                        await Promise.race([
-                            Promise.resolve(h[fn](true)).catch(() => {}),
-                            new Promise(r => setTimeout(r, 4200))
-                        ]);
-                        break;
+            if (typeof window.bk78GetAllTests === 'function') {
+                const a = window.bk78GetAllTests();
+                if (Array.isArray(a)) arr.push(...a);
+            }
+        } catch (e) {}
+        ['edusmart_guru_cbt_tests_v1', 'guru_cbt_tests_v1'].forEach(k => {
+            try {
+                const raw = localStorage.getItem(k);
+                if (!raw) return;
+                const p = JSON.parse(raw);
+                if (Array.isArray(p)) arr.push(...p);
+            } catch (e) {}
+        });
+        const byId = new Map();
+        arr.forEach(t => {
+            if (!t || !t.id) return;
+            const prev = byId.get(t.id);
+            if (!prev || String(t.updatedAt || '') > String(prev.updatedAt || '')) byId.set(t.id, t);
+        });
+        return Array.from(byId.values());
+    }
+
+    function buildStudentDataSnapshot(stu) {
+        const classIds = new Set([stu.classId, stu.kelasId].filter(Boolean).map(String));
+        const studentIds = new Set([stu.siswaId, stu.studentId, stu.id, stu.userId].filter(Boolean).map(String));
+        const myName = normText(stu.nama);
+        const myClass = normClassName(stu.className);
+        const myNisn = String(stu.nisn || '').trim().toLowerCase();
+
+        // Lengkapi classId & studentId dari roster kelas lokal bila tersedia
+        const c = core();
+        const allTests = getAllTestsMerged();
+        const candidateClassIds = new Set([...classIds, ...allTests.map(t => t.classId).filter(Boolean)]);
+        if (c) {
+            candidateClassIds.forEach(cid => {
+                (c.getStudentsForClass(cid) || []).forEach(sw => {
+                    if (!sw) return;
+                    const hit =
+                        studentIds.has(String(sw.id)) ||
+                        (myNisn && String(sw.nisn || '').trim().toLowerCase() === myNisn) ||
+                        (myName && normText(sw.nama) === myName);
+                    if (hit) {
+                        classIds.add(String(cid));
+                        studentIds.add(String(sw.id));
                     }
-                }
-            }
-        } catch (e) {}
-
-        // 2. Tarik juga riwayat jawaban langsung milik siswa ini dari tabel portal_cbt_submissions
-        try {
-            const sid = encodeURIComponent(String(stu.siswaId || stu.id || ''));
-            if (sid) {
-                const res = await sbRest('GET', TBL_SUBMISSIONS, `select=*&student_id=eq.${sid}&order=submitted_at.desc&limit=50`);
-                if (res.ok && Array.isArray(res.data) && res.data.length > 0) {
-                    mergeDirectSubmissionsIntoLocalTests(res.data);
-                }
-            }
-        } catch (e) {}
-
-        // Segarkan panel Tahap 85 setelah data turun
-        if (window._sph85State) {
-            window._sph85State.lastPanelSig = '';
-            window._sph85State.lastBarSig = '';
+                });
+            });
         }
-        if (typeof window.bk78InjectStudentActiveTestsWidget === 'function') {
-            window.bk78InjectStudentActiveTestsWidget();
+
+        const findSub = (test) => {
+            const subs = test?.submissions || {};
+            for (const sid of studentIds) {
+                if (subs[sid]) return { key: sid, sub: subs[sid] };
+            }
+            for (const [k, v] of Object.entries(subs)) {
+                if (!v || typeof v !== 'object') continue;
+                if (myName && normText(v.studentName || v.nama) === myName) return { key: k, sub: v };
+                if (myNisn && String(v.nisn || '').trim().toLowerCase() === myNisn) return { key: k, sub: v };
+            }
+            return null;
+        };
+
+        const isMyTest = (t) => {
+            if (!t) return false;
+            if (stu.schoolId && t.schoolId && t.schoolId !== stu.schoolId) return false;
+            if (classIds.size > 0 && t.classId && classIds.has(String(t.classId))) return true;
+            if (myClass && t.className && normClassName(t.className) === myClass) return true;
+            if (findSub(t)) return true;
+            return false;
+        };
+
+        const matchedTests = allTests.filter(isMyTest);
+        const today = todayISO();
+        const pendingTests = [];
+        const finishedTests = [];
+
+        matchedTests.forEach(t => {
+            const hit = findSub(t);
+            const retakes = t.retakeAllowed || {};
+            const retakeOpen = Boolean((hit?.key && retakes[hit.key]) || Array.from(studentIds).some(sid => retakes[sid]));
+            if (t.active && (!hit || retakeOpen)) {
+                pendingTests.push({ test: t, retakeOpen, isToday: t.tanggal === today });
+            } else if (hit) {
+                finishedTests.push({ test: t, sub: hit.sub });
+            }
+        });
+
+        pendingTests.sort((a, b) => Number(b.isToday) - Number(a.isToday) || String(b.test.updatedAt || '').localeCompare(String(a.test.updatedAt || '')));
+        finishedTests.sort((a, b) => String(b.sub?.submittedAt || '').localeCompare(String(a.sub?.submittedAt || '')));
+
+        // Kumpulkan Detail Nilai (Rekap Tanggal Tahap 83/87 + CBT + Paket Analisis)
+        const gradeMap = new Map();
+        const putGrade = (key, rec) => {
+            const prev = gradeMap.get(key);
+            if (!prev || rec.priority > prev.priority) gradeMap.set(key, rec);
+        };
+
+        const ledgers = readRaw('guru_rekap_tanggal_v1', {});
+        if (ledgers && typeof ledgers === 'object') {
+            Object.entries(ledgers).forEach(([cid, ldg]) => {
+                if (classIds.size > 0 && !classIds.has(cid)) return;
+                (ldg?.entries || []).forEach(e => {
+                    let g = null;
+                    for (const sid of studentIds) {
+                        if (e.grades?.[sid]) { g = e.grades[sid]; break; }
+                    }
+                    if (!g || (g.final === null && g.orig === null && !(g.pendingEssay > 0))) return;
+                    putGrade(e.sourcePaketId || e.id, {
+                        key: e.sourcePaketId || e.id,
+                        priority: 3,
+                        tanggal: e.tanggalAsesmen || today,
+                        mapel: e.mapel || 'Umum',
+                        jenis: e.jenis || 'formatif',
+                        judul: e.judul || 'Asesmen',
+                        nilai: g.final !== null && g.final !== undefined ? Number(g.final) : Number(g.orig),
+                        kktp: Number(e.kktpAmbang) || 75,
+                        isPending: (g.pendingEssay > 0) && (g.manualOverride === null || g.manualOverride === undefined) && (g.remedial === null || g.remedial === undefined),
+                        note: g.overrideNote || g.overrideReason || (g.remedial !== null && g.remedial !== undefined ? `Remedial (${g.remedial})` : '')
+                    });
+                });
+            });
+        }
+
+        finishedTests.forEach(({ test: t, sub }) => {
+            putGrade(t.paketId || t.id, {
+                key: t.paketId || t.id,
+                priority: 2,
+                tanggal: t.tanggal || (sub.submittedAt || '').slice(0, 10) || today,
+                mapel: t.mapel || 'Umum',
+                jenis: t.jenis || 'formatif',
+                judul: t.judul || 'Tes Online',
+                nilai: t.showScoreToStudent === false ? null : Number(sub.nilai ?? 0),
+                kktp: Number(t.kktpAmbang) || 75,
+                isPending: sub.isFinal === false || (sub.essayPendingCount > 0),
+                hiddenScore: t.showScoreToStudent === false,
+                note: (sub.isFinal === false || sub.essayPendingCount > 0) ? 'Menunggu koreksi uraian guru' : ''
+            });
+        });
+
+        const grades = Array.from(gradeMap.values()).sort((a, b) => String(b.tanggal || '').localeCompare(String(a.tanggal || '')));
+        return { pendingTests, finishedTests, grades };
+    }
+
+    // =========================================================
+    // 6. OVERLAY PORTAL SISWA MANDIRI DI LUAR #app (KEBAL TIMPA)
+    // =========================================================
+    function shouldShowStudentOverlay() {
+        const stu = getDirectStudentSession();
+        if (!stu) return false;
+        if (getStaffSessionActive()) return false;
+        const p = getHashPath().toLowerCase();
+        // Sembunyikan otomatis saat siswa sedang mengerjakan soal CBT atau berada di rute staff
+        if (p.startsWith('/siswa/tes-bank')) return false;
+        if (p.startsWith('/guru') || p.startsWith('/admin') || p.startsWith('/kepsek')) return false;
+        return true;
+    }
+
+    function closeOverlay() {
+        document.body.classList.remove('sb92-overlay-open');
+        const el = document.getElementById('sb92-portal-overlay');
+        if (el) el.remove();
+        if (state.pollTimer) {
+            clearInterval(state.pollTimer);
+            state.pollTimer = 0;
         }
     }
 
-    function renderDirectStudentPortal() {
-        const stu = getDirectStudentSession();
-        const appEl = document.getElementById('app');
-        if (!stu || !appEl) return false;
+    function renderStudentOverlay() {
+        if (!shouldShowStudentOverlay()) {
+            closeOverlay();
+            return false;
+        }
+        ensureOverlayStyles();
 
-        // Pastikan sesi standar tetap tersinkron agar modul CBT (78/82/85) membacanya mulus
+        const stu = getDirectStudentSession();
+        // Pastikan edusmart_session tetap sinkron agar modul CBT Tahap 78/84 mengenali siswa saat klik Kerjakan
         try {
             const j = JSON.stringify(stu);
             localStorage.setItem('edusmart_session', j);
             localStorage.setItem('session', j);
         } catch (e) {}
 
-        appEl.innerHTML = `
-            <div id="sb92-student-portal" class="ks-setor-shell sb92-portal-shell">
-                <header class="ks-setor-topbar no-print">
+        const snap = buildStudentDataSnapshot(stu);
+        const { pendingTests, finishedTests, grades } = snap;
+        const tab = state.activeTab;
+
+        let overlay = document.getElementById('sb92-portal-overlay');
+        if (!overlay) {
+            overlay = document.createElement('div');
+            overlay.id = 'sb92-portal-overlay';
+            document.body.appendChild(overlay);
+        }
+        document.body.classList.add('sb92-overlay-open');
+
+        const mapels = Array.from(new Set(grades.map(g => g.mapel).filter(Boolean))).sort();
+        const filteredGrades = state.filterMapel === 'all' ? grades : grades.filter(g => g.mapel === state.filterMapel);
+
+        overlay.innerHTML = `
+            <div class="ks-setor-shell" style="min-height:100vh;">
+                <header class="ks-setor-topbar no-print" style="position:sticky; top:0; z-index:20;">
                     <div class="ks-setor-topbar-inner" style="max-width:1120px;">
                         <div class="ks-setor-brand">
                             <span class="ks-brand-badge" style="background:linear-gradient(135deg,#2563eb,#059669);">🎓</span>
@@ -294,9 +624,10 @@
                             </div>
                         </div>
                         <div style="display:flex; gap:7px; flex-wrap:wrap; align-items:center;">
-                            <span class="sb92-cloud-badge">☁️ Supabase Direct</span>
-                            <button type="button" class="btn-sm btn-soft-primary" onclick="window.sb92RefreshStudentData()">
-                                ↻ Cek Tes & Nilai
+                            <span class="sb92-cloud-badge">☁️ Online</span>
+                            <button type="button" class="btn-sm btn-soft-primary" ${state.isPulling ? 'disabled' : ''}
+                                onclick="window.sb92RefreshStudentData(true)">
+                                ${state.isPulling ? '⏳ Memeriksa...' : '↻ Cek Tes & Nilai'}
                             </button>
                             <button type="button" class="ks-btn-outline" onclick="window.sb92LogoutStudent()">
                                 🔄 Ganti Akun / Keluar
@@ -305,56 +636,277 @@
                     </div>
                 </header>
 
-                <main class="ks-setor-wrap" style="max-width:1120px; padding-top:12px;">
-                    <section class="sb92-welcome-card no-print">
+                <main class="ks-setor-wrap" style="max-width:1120px; padding-top:14px; padding-bottom:40px;">
+                    ${pendingTests.length > 0 ? `
+                        <div class="sb92-top-alert">
+                            <div>
+                                <strong>🔔 Ada ${pendingTests.length} Tes Online Aktif Siap Dikerjakan!</strong>
+                                <span>
+                                    ${pendingTests.length === 1
+                                        ? `${esc(pendingTests[0].test.mapel)} — ${esc(pendingTests[0].test.judul)}`
+                                        : 'Pilih tes yang ingin dikerjakan di daftar bawah.'}
+                                </span>
+                            </div>
+                            <button type="button" class="sb92-top-cta"
+                                onclick="${pendingTests.length === 1
+                                    ? `window.sb92OpenTest('${esc(pendingTests[0].test.id)}')`
+                                    : `window.sb92SetTab('aktif')`}">
+                                ${pendingTests.length === 1 ? '▶️ Kerjakan Sekarang' : '📝 Lihat Tes Aktif'}
+                            </button>
+                        </div>
+                    ` : ''}
+
+                    <section class="sb92-welcome-card">
                         <div>
-                            <h2 style="margin:0 0 3px; font-size:1.12rem; color:#0f172a;">
-                                Halo, ${esc(stu.nama)}! 👋
-                            </h2>
+                            <h2 style="margin:0 0 3px; font-size:1.12rem; color:#0f172a;">Halo, ${esc(stu.nama)}! 👋</h2>
                             <p style="margin:0; font-size:0.81rem; color:#475569;">
                                 ${stu.className ? `<strong>${esc(stu.className)}</strong>` : 'Siswa'}
                                 ${stu.nisn ? ` • NISN: <code>${esc(stu.nisn)}</code>` : ''}
                                 ${stu.username ? ` • Akun: <code>${esc(stu.username)}</code>` : ''}
                             </p>
                         </div>
-                        <div style="font-size:0.76rem; color:#065f46; font-weight:700;">
-                            ✓ Terhubung langsung ke server sekolah
+                        <small style="color:#065f46; font-weight:700;">
+                            ${state.lastCheckText ? `✓ Sinkron Cloud pukul ${esc(state.lastCheckText)}` : '✓ Terhubung ke server sekolah'}
+                        </small>
+                    </section>
+
+                    <section class="sph85-dash-panel" style="margin-top:0;">
+                        <div class="sph85-dash-head">
+                            <div>
+                                <h3 style="margin:0; font-size:1rem; color:#0f172a;">📚 Pusat Asesmen & Nilai Belajar</h3>
+                                <small style="color:#64748b;">Klik tes aktif untuk langsung mengerjakan atau pantau nilai asesmen Anda.</small>
+                            </div>
+                            <div class="sph85-tabs">
+                                <button type="button" class="sph85-tab ${tab === 'aktif' ? 'active' : ''} ${pendingTests.length > 0 ? 'has-new' : ''}"
+                                    onclick="window.sb92SetTab('aktif')">
+                                    📝 Tes Aktif <em>${pendingTests.length}</em>
+                                </button>
+                                <button type="button" class="sph85-tab ${tab === 'selesai' ? 'active' : ''}"
+                                    onclick="window.sb92SetTab('selesai')">
+                                    ✅ Riwayat Selesai <em>${finishedTests.length}</em>
+                                </button>
+                                <button type="button" class="sph85-tab ${tab === 'nilai' ? 'active' : ''}"
+                                    onclick="window.sb92SetTab('nilai')">
+                                    📊 Detail Nilai <em>${grades.length}</em>
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="sph85-dash-body">
+                            ${tab === 'aktif' ? (
+                                pendingTests.length === 0 ? `
+                                    <div class="sph85-empty">
+                                        <div>✨ Belum ada tes online aktif dari guru saat ini.</div>
+                                        <button type="button" class="btn-sm btn-soft-primary" onclick="window.sb92RefreshStudentData(true)">
+                                            ↻ Periksa Tes Baru
+                                        </button>
+                                    </div>
+                                ` : `
+                                    <div class="al82-siswa-grid">
+                                        ${pendingTests.map(({ test: t, retakeOpen, isToday }) => `
+                                            <article class="al82-siswa-card ${isToday ? 'is-today' : ''}">
+                                                <div style="display:flex; justify-content:space-between; gap:6px; align-items:center; flex-wrap:wrap;">
+                                                    <span class="an73-badge an73-badge-fmt">${esc((t.jenis || 'tes').toUpperCase())} • ${esc(t.mapel)}</span>
+                                                    ${retakeOpen
+                                                        ? `<span class="al82-pill-unlock">🔓 Izin Ulang</span>`
+                                                        : (isToday ? `<span class="al82-pill-today">🔔 Hari Ini</span>` : `<span class="ks-group-chip">📅 ${esc(formatTanggalId(t.tanggal))}</span>`)}
+                                                </div>
+                                                <strong class="al82-siswa-title">${esc(t.judul)}</strong>
+                                                <div class="siswa-cell-sub">
+                                                    ${(t.poolConfig?.enabled ? t.poolConfig.totalDisplay : (t.questions || []).length)} Soal • ⏱️ ${t.durasiMenit || 45} menit
+                                                </div>
+                                                <button type="button" class="ks-btn-primary" style="width:100%; margin-top:auto;"
+                                                    onclick="window.sb92OpenTest('${esc(t.id)}')">
+                                                    ${retakeOpen ? '🔄 Kerjakan Ulang Sekarang' : '▶️ Kerjakan Tes Sekarang'}
+                                                </button>
+                                            </article>
+                                        `).join('')}
+                                    </div>
+                                `
+                            ) : ''}
+
+                            ${tab === 'selesai' ? (
+                                finishedTests.length === 0 ? `
+                                    <div class="sph85-empty">Belum ada tes online yang selesai dikerjakan.</div>
+                                ` : `
+                                    <div class="al82-siswa-grid">
+                                        ${finishedTests.map(({ test: t, sub }) => {
+                                            const isFinal = sub.isFinal !== false && !(sub.essayPendingCount > 0);
+                                            return `
+                                                <article class="al82-siswa-card is-done">
+                                                    <div style="display:flex; justify-content:space-between; gap:6px; align-items:center; flex-wrap:wrap;">
+                                                        <span class="ks-group-chip">${esc(t.mapel)} • 📅 ${esc(formatTanggalId(t.tanggal))}</span>
+                                                        <span class="${isFinal ? 'al82-pill-final' : 'al82-pill-wait'}">
+                                                            ${isFinal ? '✅ Final' : '⏳ Cek Uraian'}
+                                                        </span>
+                                                    </div>
+                                                    <strong class="al82-siswa-title">${esc(t.judul)}</strong>
+                                                    <div class="siswa-cell-sub">Dikumpulkan pukul ${formatClock(sub.submittedAt)}</div>
+                                                    <div class="al82-done-score-row">
+                                                        <span>
+                                                            ${t.showScoreToStudent === false
+                                                                ? '✓ Tersimpan di sistem guru'
+                                                                : (isFinal
+                                                                    ? `Nilai Akhir: <strong>${sub.nilai ?? 0}</strong>`
+                                                                    : `Objektif Sementara: <strong>${sub.nilai ?? 0}</strong>`)}
+                                                        </span>
+                                                        <span style="font-size:0.72rem; color:#64748b;">🔒 Terkunci</span>
+                                                    </div>
+                                                </article>
+                                            `;
+                                        }).join('')}
+                                    </div>
+                                `
+                            ) : ''}
+
+                            ${tab === 'nilai' ? (
+                                grades.length === 0 ? `
+                                    <div class="sph85-empty">Belum ada nilai asesmen tercatat. Nilai akan tampil otomatis setelah asesmen selesai.</div>
+                                ` : `
+                                    <div class="sph85-mapel-summary">
+                                        ${mapels.map(m => `
+                                            <button type="button" class="sph85-mapel-chip ${state.filterMapel === m ? 'active' : ''}"
+                                                onclick="window.sb92SetMapelFilter('${esc(state.filterMapel === m ? 'all' : m)}')">
+                                                <span>${esc(m)}</span>
+                                            </button>
+                                        `).join('')}
+                                        ${state.filterMapel !== 'all' ? `
+                                            <button type="button" class="btn-sm btn-soft-neutral" onclick="window.sb92SetMapelFilter('all')">✕ Semua</button>
+                                        ` : ''}
+                                    </div>
+                                    <div class="al82-table-scroll">
+                                        <table class="data-table al82-mini-table">
+                                            <thead>
+                                                <tr>
+                                                    <th style="width:115px;">Tanggal</th>
+                                                    <th>Mata Pelajaran</th>
+                                                    <th class="col-center" style="width:85px;">Jenis</th>
+                                                    <th>Judul Asesmen</th>
+                                                    <th class="col-center" style="width:76px;">Nilai</th>
+                                                    <th class="col-center" style="width:130px;">Status KKTP</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                ${filteredGrades.map(g => {
+                                                    const hasVal = g.nilai !== null && !g.hiddenScore;
+                                                    const tuntas = hasVal && Number(g.nilai) >= (Number(g.kktp) || 75);
+                                                    return `
+                                                        <tr>
+                                                            <td><strong>${esc(formatTanggalId(g.tanggal))}</strong></td>
+                                                            <td>${esc(g.mapel)}</td>
+                                                            <td class="col-center"><span class="rt83-th-tag tag-${esc(g.jenis)}">${esc((g.jenis || 'fmt').toUpperCase())}</span></td>
+                                                            <td>
+                                                                <div>${esc(g.judul)}</div>
+                                                                ${g.note ? `<small style="color:#64748b;">${esc(g.note)}</small>` : ''}
+                                                            </td>
+                                                            <td class="col-center">${g.hiddenScore ? '<small>-</small>' : (hasVal ? `<strong>${g.nilai}</strong>` : '-')}</td>
+                                                            <td class="col-center">
+                                                                ${g.isPending
+                                                                    ? `<span class="al82-pill-wait">⏳ Cek Uraian</span>`
+                                                                    : (hasVal
+                                                                        ? (tuntas
+                                                                            ? `<span class="al82-pill-final">🟢 Tuntas (≥${g.kktp})</span>`
+                                                                            : `<span class="al82-pill-danger">🔴 Bimbingan (<${g.kktp})</span>`)
+                                                                        : `<span class="ks-group-chip">Tersimpan</span>`)}
+                                                            </td>
+                                                        </tr>
+                                                    `;
+                                                }).join('')}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                `
+                            ) : ''}
                         </div>
                     </section>
                 </main>
             </div>
         `;
 
-        // Panggil Portal Siswa Live Hub (Tahap 85) agar panel Tes Aktif, Riwayat & Detail Nilai langsung tampil
-        if (window._sph85State) {
-            window._sph85State.lastPanelSig = '';
-            window._sph85State.lastBarSig = '';
+        // Polling otomatis setiap 30 detik selama siswa berada di Portal
+        if (!state.pollTimer) {
+            state.pollTimer = setInterval(() => {
+                if (document.visibilityState === 'visible' && shouldShowStudentOverlay()) {
+                    window.sb92RefreshStudentData(false);
+                }
+            }, 30000);
         }
-        if (typeof window.bk78InjectStudentActiveTestsWidget === 'function') {
-            window.bk78InjectStudentActiveTestsWidget();
-        }
-
-        // Tarik tes & nilai terbaru dari Cloud di latar belakang
-        setTimeout(() => pullStudentCloudAndSubmissions(stu), 120);
         return true;
     }
 
-    function openDirectStudentPortal(row) {
-        saveDirectStudentSession(row);
-        window.location.hash = '#/siswa/portal';
-        setTimeout(() => {
-            if (!document.getElementById('sb92-student-portal')) {
-                renderDirectStudentPortal();
-            }
-        }, 50);
+    function enterStudentPortalNow(rawAccObj, showWelcomeToast = true) {
+        const sessObj = saveDirectStudentSession(rawAccObj);
+        if (showWelcomeToast && typeof window.showToast === 'function') {
+            window.showToast(`✅ Selamat datang, ${sessObj.nama}!`, 'success');
+        }
+        renderStudentOverlay();
+        window.sb92RefreshStudentData(false);
     }
 
-    window.sb92RefreshStudentData = async function () {
+    window.sb92SetTab = function (tab) {
+        state.activeTab = tab;
+        renderStudentOverlay();
+    };
+
+    window.sb92SetMapelFilter = function (mapel) {
+        state.filterMapel = mapel || 'all';
+        renderStudentOverlay();
+    };
+
+    window.sb92OpenTest = function (testId) {
+        closeOverlay();
+        const route = `/siswa/tes-bank/${encodeURIComponent(testId)}`;
+        if (window._bk78State) window._bk78State.cbtSession = null;
+        window.location.hash = '#' + route;
+        setTimeout(() => {
+            if (typeof window.bk78HandleRoute === 'function') {
+                window.bk78HandleRoute(route);
+            }
+        }, 50);
+    };
+
+    window.sb92RefreshStudentData = async function (notifyUser = false) {
         const stu = getDirectStudentSession();
-        if (!stu) return;
-        await pullStudentCloudAndSubmissions(stu);
-        if (typeof window.showToast === 'function') {
-            window.showToast('✓ Daftar tes & nilai terbaru dari guru telah diperiksa.', 'success');
+        if (!stu || state.isPulling) return;
+        state.isPulling = true;
+        if (shouldShowStudentOverlay()) renderStudentOverlay();
+
+        try {
+            // 1. Tarik daftar tes terbaru & rekap dari Cloud Sync
+            const hosts = [window.PortalCloudDB, window.EduCloudSync, window.CloudSync];
+            const names = ['forcePull', 'pullFromCloud', 'pullAll', 'pullNow', 'hydrateFromCloud', 'refreshFromCloud', 'pull'];
+            for (const h of hosts) {
+                if (!h || typeof h !== 'object') continue;
+                for (const fn of names) {
+                    if (typeof h[fn] === 'function') {
+                        await Promise.race([
+                            Promise.resolve(h[fn](true)).catch(() => {}),
+                            new Promise(r => setTimeout(r, 4500))
+                        ]);
+                        break;
+                    }
+                }
+            }
+
+            // 2. Tarik juga jawaban milik siswa ini dari tabel portal_cbt_submissions
+            const sid = encodeURIComponent(String(stu.siswaId || stu.id || ''));
+            if (sid) {
+                const res = await sbRest('GET', TBL_SUBMISSIONS, `select=*&student_id=eq.${sid}&order=submitted_at.desc&limit=50`);
+                if (res.ok && Array.isArray(res.data) && res.data.length > 0) {
+                    mergeDirectSubmissionsIntoLocalTests(res.data);
+                }
+            }
+
+            state.lastPullAt = Date.now();
+            state.lastCheckText = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+            if (notifyUser && typeof window.showToast === 'function') {
+                window.showToast('✓ Daftar tes & nilai terbaru berhasil diperiksa.', 'success');
+            }
+        } catch (e) {
+            console.warn('[Tahap 92.1 - Refresh Siswa]', e);
+        } finally {
+            state.isPulling = false;
+            if (shouldShowStudentOverlay()) renderStudentOverlay();
         }
     };
 
@@ -366,7 +918,7 @@
     };
 
     // =========================================================
-    // 5. PENCEGAT FORM LOGIN SISWA & MAGIC LINK (DIRECT SUPABASE)
+    // 7. PENCEGAT FORM LOGIN SISWA & PENANGKAP LOGIN BAWAAN app.js
     // =========================================================
     function isNonStudentExplicit(container) {
         const p = getHashPath().toLowerCase();
@@ -395,119 +947,88 @@
         return { uVal, pVal };
     }
 
-    async function tryDirectSupabaseStudentLogin(uVal, pVal, isStudentTab, eventToStop = null) {
+    async function resolveAndOpenStudentLogin(uVal, pVal, isStudentTab, alreadyNotifiedByApp = false) {
         if (state.loggingIn || !uVal || !pVal) return;
         state.loggingIn = true;
 
         try {
+            // 1. Jika app.js tadi sempat menulis sesi siswa lalu mental -> langsung buka Portal!
+            if (state.lastCapturedStudentSess) {
+                enterStudentPortalNow(state.lastCapturedStudentSess, !alreadyNotifiedByApp);
+                return;
+            }
+
+            // 2. Cek langsung ke tabel khusus Supabase portal_student_accounts (< 0,5 detik)
             const res = await queryStudentAccountDirect(uVal, pVal);
-
             if (res.status === 'ok' && res.row) {
-                if (typeof window.showToast === 'function') {
-                    window.showToast(`✅ Selamat datang, ${res.row.nama}!`, 'success');
-                }
-                openDirectStudentPortal(res.row);
-                return true;
+                enterStudentPortalNow(res.row, !alreadyNotifiedByApp);
+                return;
             }
 
-            if (isStudentTab) {
+            // 3. Fallback: cek daftar akun siswa lokal (bila guru belum sempat klik Migrasi)
+            const localHit = searchLocalStudentFallback(uVal, pVal);
+            if (localHit) {
+                enterStudentPortalNow(localHit, !alreadyNotifiedByApp);
+                return;
+            }
+
+            // 4. Laporkan alasan jelas khusus di tab Login Siswa
+            if (isStudentTab && typeof window.showToast === 'function') {
                 if (res.status === 'wrong_password') {
-                    if (typeof window.showToast === 'function') {
-                        window.showToast(`🔑 Username "${uVal}" ditemukan di Supabase, tetapi password belum cocok. Klik ikon 👁️ untuk cek ketikan.`, 'warning');
-                    }
-                    return false;
-                }
-                if (res.status === 'table_error') {
-                    if (typeof window.showToast === 'function') {
-                        window.showToast(`⚠️ Tabel Supabase belum siap (${res.error}). Pastikan SQL Tahap 92 sudah dijalankan di Supabase.`, 'warning');
-                    }
-                    return false;
-                }
-                if (res.status === 'not_found') {
-                    // Fallback: jika guru belum sempat klik migrasi, coba cocokkan dari penyimpanan lokal Tahap 91
-                    if (typeof window.sl91InspectLogin === 'function') {
-                        const localAccs = window.sl91InspectLogin(uVal) || [];
-                        const hit = localAccs.find(a => matchPasswordLoose(pVal, a.password));
-                        if (hit) {
-                            openDirectStudentPortal({
-                                student_key: hit.id || hit.username,
-                                student_id: hit.siswaId || hit.id,
-                                school_id: hit.schoolId || '',
-                                school_name: hit.schoolName || '',
-                                class_id: hit.classId || '',
-                                class_name: hit.className || '',
-                                nama: hit.nama,
-                                nisn: hit.nisn || '',
-                                username: hit.username,
-                                password: hit.password
-                            });
-                            return true;
-                        }
-                    }
-                    if (typeof window.showToast === 'function') {
-                        window.showToast(`⚠️ Akun "${uVal}" belum ada di tabel Supabase. Minta Guru Kelas menekan tombol "🚀 Migrasi Akun ke Tabel Supabase".`, 'warning');
-                    }
+                    window.showToast(`🔑 Username "${uVal}" ditemukan, tetapi password belum cocok. Klik ikon 👁️ untuk cek ketikan.`, 'warning');
+                } else if (res.status === 'table_error') {
+                    window.showToast(`⚠️ Tabel Supabase belum siap (${res.error}). Jalankan SQL Tahap 92 di Supabase.`, 'warning');
+                } else {
+                    window.showToast(`⚠️ Akun "${uVal}" belum ditemukan di Supabase. Pastikan Guru Kelas sudah klik "🚀 Migrasi Akun ke Tabel Supabase".`, 'warning');
                 }
             }
-            return false;
         } finally {
             state.loggingIn = false;
         }
     }
 
-    // Jika sedang di tab/halaman Login Siswa -> langsung intercept & autentikasi ke Supabase < 0,5 detik!
-    document.addEventListener('submit', (event) => {
-        if (document.getElementById('sb92-student-portal')) return;
-        const formEl = event.target;
-        if (!formEl || !formEl.querySelector('input[type="password"], input[data-sl91-pwd="1"]')) return;
-        if (isNonStudentExplicit(formEl)) return;
-
-        const { uVal, pVal } = readFormCreds(formEl);
+    function handleLoginInteraction(container, event) {
+        if (document.getElementById('sb92-portal-overlay')) return;
+        if (isNonStudentExplicit(container)) return;
+        const { uVal, pVal } = readFormCreds(container);
         if (!uVal || !pVal) return;
 
-        if (isStudentExplicit(formEl)) {
+        silenceTahap91LoginLoop();
+        state.lastCapturedStudentSess = null;
+
+        if (isStudentExplicit(container)) {
             event.preventDefault();
             event.stopImmediatePropagation();
-            tryDirectSupabaseStudentLogin(uVal, pVal, true);
+            resolveAndOpenStudentLogin(uVal, pVal, true, false);
         } else {
-            // Form login umum: tunggu 450ms; jika login guru/admin tidak berhasil, cek tabel siswa Supabase
+            // Form login umum (gabungan guru/siswa): beri waktu 450ms untuk app.js bekerja dulu
             setTimeout(() => {
-                const role = getAnyActiveRole();
-                if (role && role !== 'siswa') return;
-                if (document.getElementById('sb92-student-portal')) return;
-                tryDirectSupabaseStudentLogin(uVal, pVal, false);
+                if (getStaffSessionActive()) return;
+                if (document.getElementById('sb92-portal-overlay')) return;
+                // Jika app.js sudah berhasil masuk ke tampilan non-login (dashboard bawaan tampil mulus) -> biarkan!
+                if (!isLoginFormVisibleInApp() && !state.lastCapturedStudentSess) return;
+                const appAlreadyNotified = Boolean(state.lastCapturedStudentSess);
+                resolveAndOpenStudentLogin(uVal, pVal, false, appAlreadyNotified);
             }, 450);
         }
+    }
+
+    document.addEventListener('submit', (event) => {
+        const formEl = event.target;
+        if (!formEl || !formEl.querySelector('input[type="password"], input[data-sl91-pwd="1"]')) return;
+        handleLoginInteraction(formEl, event);
     }, true);
 
     document.addEventListener('click', (event) => {
-        if (document.getElementById('sb92-student-portal')) return;
         const btn = event.target?.closest?.('button[type="button"]');
         if (!btn || btn.classList.contains('sl91-eye-btn')) return;
         if (!/^(masuk|login|sign\s*in)/i.test((btn.textContent || '').trim())) return;
-
         const box = btn.closest('form, .login-card, .card, section, #app');
         if (!box || !box.querySelector('input[type="password"], input[data-sl91-pwd="1"]')) return;
-        if (isNonStudentExplicit(box)) return;
-
-        const { uVal, pVal } = readFormCreds(box);
-        if (!uVal || !pVal) return;
-
-        if (isStudentExplicit(box)) {
-            event.preventDefault();
-            event.stopImmediatePropagation();
-            tryDirectSupabaseStudentLogin(uVal, pVal, true);
-        } else {
-            setTimeout(() => {
-                const role = getAnyActiveRole();
-                if (role && role !== 'siswa') return;
-                if (document.getElementById('sb92-student-portal')) return;
-                tryDirectSupabaseStudentLogin(uVal, pVal, false);
-            }, 450);
-        }
+        handleLoginInteraction(box, event);
     }, true);
 
-    // Dukung Magic Link / QR Code (#/siswa/magic?m=...) langsung via tabel Supabase
+    // Dukung Magic Link / QR Code (#/siswa/magic?m=...)
     async function handleMagicDirectRoute() {
         const full = String(window.location.hash || '').replace(/^#/, '');
         if (!full.toLowerCase().startsWith('/siswa/magic')) return false;
@@ -524,10 +1045,12 @@
 
             const res = await queryStudentAccountDirect(payload.u, payload.p, payload.c || '');
             if (res.status === 'ok' && res.row) {
-                if (typeof window.showToast === 'function') {
-                    window.showToast(`✅ Berhasil masuk sebagai ${res.row.nama}!`, 'success');
-                }
-                openDirectStudentPortal(res.row);
+                enterStudentPortalNow(res.row, true);
+                return true;
+            }
+            const localHit = searchLocalStudentFallback(payload.u, payload.p);
+            if (localHit) {
+                enterStudentPortalNow(localHit, true);
                 return true;
             }
         } catch (e) {}
@@ -535,7 +1058,7 @@
     }
 
     // =========================================================
-    // 6. MIGRASI 1-KLIK & AUTO-SYNC AKUN SISWA DARI GURU KE SUPABASE
+    // 8. MIGRASI 1-KLIK AKUN SISWA GURU -> TABEL SUPABASE
     // =========================================================
     function collectTeacherClassStudentsForSupabase() {
         const c = core();
@@ -543,17 +1066,14 @@
         if (!c || !sess) return [];
         const { school, allowedClasses } = c.getSchoolAndClasses(sess);
 
-        // Gabungkan dari GuruAsesmenCore + pemindai lintas sumber Tahap 91
-        const scannedAll = typeof window.sl91InspectLogin === 'function'
-            ? (() => {
-                // Panggil tanpa spam console
-                const origLog = console.log;
-                const origTbl = console.table;
-                console.log = () => {};
-                console.table = () => {};
-                try { return window.sl91InspectLogin(''); } finally { console.log = origLog; console.table = origTbl; }
-            })()
-            : [];
+        let scannedAll = [];
+        if (typeof window.sl91InspectLogin === 'function') {
+            const origLog = console.log;
+            const origTbl = console.table;
+            console.log = () => {};
+            console.table = () => {};
+            try { scannedAll = window.sl91InspectLogin('') || []; } finally { console.log = origLog; console.table = origTbl; }
+        }
 
         const rowsByKey = new Map();
         const allowedIdSet = new Set(allowedClasses.map(cl => String(cl.id)));
@@ -584,15 +1104,13 @@
             });
         };
 
-        // 1. Dari pemindai akun lintas sumber yang masuk kelas diizinkan / sekolah guru
-        (scannedAll || []).forEach(a => {
+        scannedAll.forEach(a => {
             if (!a) return;
             if (allowedIdSet.size > 0 && a.classId && !allowedIdSet.has(String(a.classId))) return;
             if (school?.id && a.schoolId && a.schoolId !== school.id) return;
             pushAccount(a);
         });
 
-        // 2. Pastikan daftar siswa di setiap kelas guru ikut tercakup
         allowedClasses.forEach(cl => {
             (c.getStudentsForClass(cl.id) || []).forEach(sw => {
                 if (sw?.username && sw?.password) {
@@ -618,7 +1136,7 @@
             const payloadRows = collectTeacherClassStudentsForSupabase();
             if (payloadRows.length === 0) {
                 if (!silent && typeof window.showToast === 'function') {
-                    window.showToast('Belum ditemukan akun siswa (username & password) untuk dimigrasi di kelas ini.', 'warning');
+                    window.showToast('Belum ditemukan akun siswa (username & password) di kelas ini.', 'warning');
                 }
                 return { ok: false, count: 0 };
             }
@@ -639,9 +1157,9 @@
             }
 
             const clk = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
-            state.lastMigratedInfo = `${payloadRows.length} akun tersimpan ke tabel Supabase (${clk})`;
+            state.lastMigratedInfo = `${payloadRows.length} akun aktif di tabel Supabase (${clk})`;
             if (!silent && typeof window.showToast === 'function') {
-                window.showToast(`🚀 Sukses! ${payloadRows.length} akun siswa kini aktif di tabel khusus Supabase — siswa bisa langsung login dari HP mana pun!`, 'success');
+                window.showToast(`🚀 Sukses! ${payloadRows.length} akun siswa tersimpan ke tabel Supabase!`, 'success');
             }
             state.lastGuruBarSig = '';
             injectGuruMigrationButton();
@@ -696,7 +1214,7 @@
     }
 
     // =========================================================
-    // 7. DIRECT CBT SUBMISSIONS: 1 BARIS = 1 SISWA (ANTI TIMPA)
+    // 9. DIRECT CBT SUBMISSIONS: 1 BARIS = 1 SISWA (ANTI TIMPA)
     // =========================================================
     async function pushSingleCbtSubmissionToSupabase(test, studentId, sub) {
         if (!test?.id || !studentId || !sub) return false;
@@ -791,9 +1309,7 @@
         if (!linked) return 0;
 
         const now = Date.now();
-        if (!force && state.lastPullTestKey === linked.id && (now - state.lastPullTestAt) < 12000) {
-            return 0;
-        }
+        if (!force && state.lastPullTestKey === linked.id && (now - state.lastPullTestAt) < 12000) return 0;
         state.lastPullTestKey = linked.id;
         state.lastPullTestAt = now;
 
@@ -801,8 +1317,7 @@
         if (!res.ok || !Array.isArray(res.data) || res.data.length === 0) return 0;
 
         const merged = mergeDirectSubmissionsIntoLocalTests(res.data);
-        if (merged > 0 && typeof window.sr84ForcePullAndReconcile === 'function' && !force) {
-            // Jalankan rekonsiliasi lokal agar langsung masuk ke matriks Analisis Nilai
+        if (merged > 0 && !force) {
             if (window._al82State) window._al82State.lastHubSig = '';
             if (window._ac90State) window._ac90State.lastDeckSig = '';
             setTimeout(() => {
@@ -818,7 +1333,6 @@
         if (state.cbtHooksInstalled) return;
         if (typeof window.bk78SubmitStudentCbt !== 'function') return;
 
-        // A. Kirim 1 baris langsung ke portal_cbt_submissions saat siswa menekan Kumpulkan
         if (!window.bk78SubmitStudentCbt._isSb92Wrapped) {
             const origSubmit = window.bk78SubmitStudentCbt;
             window.bk78SubmitStudentCbt = function (testId) {
@@ -845,7 +1359,6 @@
             window.bk78SubmitStudentCbt._isSb92Wrapped = true;
         }
 
-        // B. Saat guru klik "🔄 Tarik Cloud & Sinkron Jawaban" (Tahap 84) -> ikut tarik portal_cbt_submissions
         if (typeof window.sr84ForcePullAndReconcile === 'function' && !window.sr84ForcePullAndReconcile._isSb92Wrapped) {
             const origRec = window.sr84ForcePullAndReconcile;
             window.sr84ForcePullAndReconcile = async function () {
@@ -855,21 +1368,23 @@
             window.sr84ForcePullAndReconcile._isSb92Wrapped = true;
         }
 
-        // C. Saat guru klik tombol "← Kembali ke Portal Siswa" di layar CBT selesai -> arahkan ke #/siswa/portal bila sesi direct aktif
+        // Tangkap klik tombol "← Kembali ke Portal Siswa" setelah selesai mengerjakan CBT
         document.addEventListener('click', (event) => {
             if (!getDirectStudentSession()) return;
             const btn = event.target?.closest?.('button');
             if (!btn) return;
             const onclk = btn.getAttribute('onclick') || '';
-            if (onclk.includes('#/siswa/dashboard')) {
+            const txt = (btn.textContent || '').toLowerCase();
+            if (onclk.includes('/siswa/dashboard') || onclk.includes('/siswa/portal') || txt.includes('kembali ke portal')) {
                 event.preventDefault();
                 event.stopImmediatePropagation();
                 window.location.hash = '#/siswa/portal';
-                renderDirectStudentPortal();
+                renderStudentOverlay();
+                window.sb92RefreshStudentData(false);
             }
         }, true);
 
-        // D. Auto-sync ke tabel Supabase saat guru menyimpan/generate akun siswa di Data Kelas
+        // Auto-sync ke tabel Supabase saat guru menyimpan/generate akun siswa di Data Kelas
         document.addEventListener('click', (event) => {
             const p = getHashPath().toLowerCase();
             if (!p.startsWith('/guru') || !/(data-?kelas|\/kelas$|\/siswa$|daftar-?siswa)/i.test(p)) return;
@@ -884,15 +1399,8 @@
     }
 
     // =========================================================
-    // 8. ROUTER ANTI-BOUNCE & DIAGNOSTIK CONSOLE (sb92Inspect)
+    // 10. DIAGNOSTIK & INISIALISASI
     // =========================================================
-    function isDirectStudentRoute(path) {
-        const p = String(path || '').toLowerCase().replace(/\/+$/, '');
-        if (p === '/siswa/portal') return true;
-        if ((p === '/siswa/dashboard' || p === '/siswa') && getDirectStudentSession()) return true;
-        return false;
-    }
-
     window.sb92Inspect = async function () {
         const creds = getSupabaseCreds();
         const accRes = creds ? await sbRest('GET', TBL_ACCOUNTS, 'select=student_key,nama,username,class_name&limit=5') : { ok: false, error: 'No creds' };
@@ -901,75 +1409,62 @@
             supabaseUrlTerbaca: creds ? creds.url : 'TIDAK TERBACA',
             tabelAkunSiswaSiap: accRes.ok ? `YA (sampel ${accRes.data?.length || 0} baris)` : `BELUM (${accRes.error})`,
             tabelJawabanCbtSiap: subRes.ok ? `YA (sampel ${subRes.data?.length || 0} baris)` : `BELUM (${subRes.error})`,
-            sesiDirectSiswaAktif: getDirectStudentSession()?.nama || 'Tidak'
+            sesiDirectSiswaAktif: getDirectStudentSession()?.nama || 'Tidak',
+            overlayTampil: Boolean(document.getElementById('sb92-portal-overlay'))
         };
         console.table([info]);
         return { info, sampleAccounts: accRes.data, sampleSubmissions: subRes.data };
     };
 
-    window.addEventListener('hashchange', (event) => {
-        const p = getHashPath();
-        if (p.toLowerCase() === '/siswa/magic') {
-            event.stopImmediatePropagation();
+    window.addEventListener('hashchange', () => {
+        silenceTahap91LoginLoop();
+        const p = getHashPath().toLowerCase();
+        if (p === '/siswa/magic') {
             handleMagicDirectRoute();
             return;
         }
-        if (isDirectStudentRoute(p)) {
-            event.stopImmediatePropagation();
-            renderDirectStudentPortal();
+        if (shouldShowStudentOverlay()) {
+            renderStudentOverlay();
             return;
         }
-        if (p.toLowerCase().startsWith('/guru/analisis-nilai')) {
+        closeOverlay();
+        if (p.startsWith('/guru/analisis-nilai')) {
             setTimeout(() => pullDirectSubmissionsForActiveAnalisis(false), 300);
         }
         setTimeout(injectGuruMigrationButton, 220);
-    }, true);
+    });
 
     window.addEventListener('DOMContentLoaded', () => {
+        silenceTahap91LoginLoop();
         installCbtDirectHooks();
 
-        if (typeof window.handleRouteChange === 'function' && !window.handleRouteChange._isSb92Wrapped) {
-            const origRoute = window.handleRouteChange;
-            window.handleRouteChange = function (...args) {
-                const p = getHashPath();
-                if (p.toLowerCase() === '/siswa/magic') {
-                    handleMagicDirectRoute();
-                    return true;
-                }
-                if (isDirectStudentRoute(p)) {
-                    return renderDirectStudentPortal();
-                }
-                return origRoute.apply(this, args);
-            };
-            window.handleRouteChange._isSb92Wrapped = true;
-        }
-
-        // Penjaga DOM: jika sesi Direct Siswa aktif di #/siswa/portal tetapi tertimpa render lain -> pulihkan instan
         const obs = new MutationObserver(() => {
+            silenceTahap91LoginLoop();
             if (!state.cbtHooksInstalled) installCbtDirectHooks();
-            const p = getHashPath();
-            if (isDirectStudentRoute(p) && !document.getElementById('sb92-student-portal')) {
-                renderDirectStudentPortal();
+            if (shouldShowStudentOverlay() && !document.getElementById('sb92-portal-overlay')) {
+                renderStudentOverlay();
                 return;
             }
-            if (p.toLowerCase().startsWith('/guru')) {
+            if (getHashPath().toLowerCase().startsWith('/guru')) {
                 injectGuruMigrationButton();
             }
         });
         obs.observe(document.body, { childList: true, subtree: true });
 
         setTimeout(() => {
+            silenceTahap91LoginLoop();
             installCbtDirectHooks();
-            const p = getHashPath();
-            if (p.toLowerCase() === '/siswa/magic') {
+            const p = getHashPath().toLowerCase();
+            if (p === '/siswa/magic') {
                 handleMagicDirectRoute();
-            } else if (isDirectStudentRoute(p)) {
-                renderDirectStudentPortal();
-            } else if (p.toLowerCase().startsWith('/guru/analisis-nilai')) {
+            } else if (shouldShowStudentOverlay()) {
+                renderStudentOverlay();
+                window.sb92RefreshStudentData(false);
+            } else if (p.startsWith('/guru/analisis-nilai')) {
                 pullDirectSubmissionsForActiveAnalisis(false);
             } else {
                 injectGuruMigrationButton();
             }
-        }, 280);
+        }, 250);
     });
 })();
