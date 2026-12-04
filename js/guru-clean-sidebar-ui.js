@@ -1,39 +1,39 @@
 /* =========================================================
-   TAHAP 98.2: MENU LIPAT SIDEBAR "PUSAT PENILAIAN" (4 RANAH)
-   + CLEAN BANNER + ISOLATED STUDIO SIDEBAR
-   (js/guru-clean-sidebar-ui.js)
-   - EXACT-ROUTE REGISTRY: AKADEMIK, 8 DPL, KOKURIKULER, EKSKUL
-   - KLIK INDUK "PUSAT PENILAIAN" HANYA MELIPAT/MEMBUKA (ZERO JUMP)
-   - LENCANA PROGRES MIKRO + TITIK WARNA KONTEKS PER RANAH
-   - ADAPTIF PERAN GURU KELAS VS GURU MAPEL
-   - PERBAIKI BREADCRUMB & SOROTAN AKTIF KELIRU PADA PENILAIAN DPL
-   - TETAP BERSIHKAN BANNER 7 TOMBOL & PIL CLOUD GANDA
-   - KOMPATIBEL PENUH DOM MORPHING TAHAP 97.1 (data-lm97-keep="1")
+   TAHAP 98.3: IN-PLACE UPGRADE ITEM SIDEBAR "PENILAIAN AKADEMIK"
+   MENJADI MENU LIPAT 4 RANAH (js/guru-clean-sidebar-ui.js)
+   - TIDAK MEMBUAT BLOK BARU "PUSAT PENILAIAN" (ANTI MENU GANDA!)
+   - UPGRADE LANGSUNG TOMBOL BAWAAN "PENILAIAN AKADEMIK" DI TEMPATNYA
+   - KLIK "PENILAIAN AKADEMIK" -> HANYA MEMBUKA/MELIPAT 4 SUB-MENU:
+     1) Intrakurikuler (Akademik) -> pertahankan rute asli tombol bawaan
+     2) Intrakurikuler (8 DPL)    -> /guru/intrakurikuler/penilaian-dpl
+     3) Kokurikuler               -> rute persis dari app.js
+     4) Ekstrakurikuler           -> rute persis dari app.js
+   - TETAP BERSIHKAN BANNER 7 TOMBOL, BREADCRUMB & PIL CLOUD GANDA
+   - BLOK "STUDIO PERANGKAT & AI" TETAP TERISOLASI DI BAWAH SIDEBAR
    - DIAGNOSTIK CONSOLE: cs98Inspect()
    ========================================================= */
 
-(function initCleanSidebarAndAccordionTahap98_2() {
+(function initCleanSidebarInPlaceAccordionTahap98_3() {
     if (window._cs98Initialized) return;
     window._cs98Initialized = true;
 
-    const ACCORDION_STATE_KEY = 'cs98_penilaian_accordion_open_v1';
+    const ACCORDION_STATE_KEY = 'cs98_penilaian_accordion_open_v2';
 
-    // 4 Ranah Penilaian dengan Identitas Warna & Rute Persis
     const ASSESSMENT_DOMAINS = [
         {
             id: 'akademik',
-            label: 'Akademik (Mapel)',
-            breadcrumbGroup: 'Pusat Penilaian',
-            breadcrumbPage: 'Akademik (Mapel)',
+            label: 'Intrakurikuler (Akademik)',
+            breadcrumbGroup: 'Intrakurikuler',
+            breadcrumbPage: 'Penilaian Akademik',
             color: '#2563eb',
             bgSoft: 'rgba(37, 99, 235, 0.14)',
             borderSoft: 'rgba(37, 99, 235, 0.34)',
-            defaultRoute: '/guru/rekap-penilaian',
-            routeCandidates: ['/guru/rekap-penilaian', '/guru/rekap-nilai', '/guru/intrakurikuler/penilaian']
+            defaultRoute: '/guru/intrakurikuler/penilaian',
+            routeCandidates: ['/guru/intrakurikuler/penilaian', '/guru/penilaian-akademik', '/guru/rekap-penilaian']
         },
         {
             id: 'dpl',
-            label: '8 DPL (Profil Lulusan)',
+            label: 'Intrakurikuler (8 DPL)',
             breadcrumbGroup: 'Intrakurikuler',
             breadcrumbPage: 'Penilaian 8 DPL',
             color: '#7c3aed',
@@ -45,28 +45,27 @@
         {
             id: 'kokurikuler',
             label: 'Kokurikuler',
-            breadcrumbGroup: 'Pusat Penilaian',
+            breadcrumbGroup: 'Penilaian',
             breadcrumbPage: 'Kokurikuler',
             color: '#0d9488',
             bgSoft: 'rgba(13, 148, 136, 0.14)',
             borderSoft: 'rgba(13, 148, 136, 0.34)',
             defaultRoute: '/guru/kokurikuler',
-            routeCandidates: ['/guru/kokurikuler', '/guru/kokurikuler/penilaian']
+            routeCandidates: ['/guru/kokurikuler']
         },
         {
             id: 'ekstrakurikuler',
             label: 'Ekstrakurikuler',
-            breadcrumbGroup: 'Pusat Penilaian',
+            breadcrumbGroup: 'Penilaian',
             breadcrumbPage: 'Ekstrakurikuler',
             color: '#ea580c',
             bgSoft: 'rgba(234, 88, 12, 0.14)',
             borderSoft: 'rgba(234, 88, 12, 0.34)',
             defaultRoute: '/guru/ekstrakurikuler',
-            routeCandidates: ['/guru/ekstrakurikuler', '/guru/ekstrakurikuler/penilaian']
+            routeCandidates: ['/guru/ekstrakurikuler']
         }
     ];
 
-    // 3 Alat Studio Perangkat & AI di Blok Terpisah
     const SIDEBAR_TOOLS = [
         {
             id: 'ai-soal',
@@ -114,8 +113,11 @@
     const state = {
         accordionOpen: loadSavedAccordionState(),
         userCollapsedOnRoute: '',
+        nativeTriggerFound: false,
+        nativeAkademikRoute: '',
+        nativeAkademikExpr: '',
         resolvedDomainRoutes: {
-            akademik: '/guru/rekap-penilaian',
+            akademik: '/guru/intrakurikuler/penilaian',
             dpl: '/guru/intrakurikuler/penilaian-dpl',
             kokurikuler: '/guru/kokurikuler',
             ekstrakurikuler: '/guru/ekstrakurikuler'
@@ -136,7 +138,7 @@
             if (v === '0') return false;
             if (v === '1') return true;
         } catch (e) {}
-        return true; // Default terbuka agar 4 ranah penilaian langsung terlihat jelas
+        return false; // Tertutup rapi secara default, otomatis terbuka saat masuk salah satu ranah / diklik
     }
 
     function saveAccordionState(isOpen) {
@@ -146,87 +148,58 @@
     }
 
     // =========================================================
-    // 1. INJEKSI CSS (MENU LIPAT MODERN SAAS + PEMBERSIH BANNER)
+    // 1. CSS IN-PLACE SUBMENU & PEMBERSIH BANNER
     // =========================================================
     function ensureStyles() {
         if (document.getElementById('cs98-clean-css')) return;
         const style = document.createElement('style');
         style.id = 'cs98-clean-css';
         style.textContent = `
-            [data-cs98-hidden-banner="1"] {
-                display: none !important;
-            }
-            [data-cs98-dup-cloud="1"] {
-                display: none !important;
-            }
+            [data-cs98-hidden-banner="1"] { display: none !important; }
+            [data-cs98-dup-cloud="1"]      { display: none !important; }
 
-            /* ========= MENU LIPAT "PUSAT PENILAIAN" DI SIDEBAR ========= */
-            #cs98-penilaian-accordion {
-                margin: 10px 8px 6px;
-                padding: 8px 6px 6px;
-                border-top: 1px dashed rgba(148, 163, 184, 0.35);
+            /* Penanda panah lipat di sisi kanan tombol bawaan "Penilaian Akademik" */
+            [data-cs98-upgraded-trigger="1"] {
+                position: relative;
             }
-            .cs98-acc-trigger {
-                width: 100%;
-                display: flex;
+            .cs98-inline-tail {
+                margin-left: auto;
+                display: inline-flex;
                 align-items: center;
-                justify-content: space-between;
-                gap: 8px;
-                padding: 8px 10px;
-                border: 1px solid rgba(148, 163, 184, 0.25);
-                border-radius: 10px;
-                background: rgba(148, 163, 184, 0.08);
-                color: inherit;
-                font-family: inherit;
-                font-size: 0.81rem;
-                font-weight: 800;
-                cursor: pointer;
-                transition: background 0.14s ease, border-color 0.14s ease;
-                box-sizing: border-box;
+                gap: 6px;
+                flex-shrink: 0;
+                padding-left: 6px;
             }
-            .cs98-acc-trigger:hover {
-                background: rgba(59, 130, 246, 0.1);
-                border-color: rgba(59, 130, 246, 0.28);
-            }
-            .cs98-acc-trigger-left {
-                display: flex;
-                align-items: center;
-                gap: 8px;
-                min-width: 0;
-                flex: 1;
-            }
-            .cs98-acc-trigger-label {
-                white-space: nowrap;
-                overflow: hidden;
-                text-overflow: ellipsis;
-            }
-            .cs98-acc-active-dot {
+            .cs98-inline-dot {
                 width: 7px;
                 height: 7px;
                 border-radius: 50%;
-                flex-shrink: 0;
                 display: none;
             }
-            .cs98-acc-chevron {
+            .cs98-inline-chevron {
                 font-size: 0.74rem;
                 opacity: 0.72;
                 transition: transform 0.16s ease;
-                flex-shrink: 0;
+                line-height: 1;
             }
-            #cs98-penilaian-accordion.is-open .cs98-acc-chevron {
+            [data-cs98-upgraded-trigger="1"][aria-expanded="true"] .cs98-inline-chevron {
                 transform: rotate(180deg);
             }
 
-            .cs98-acc-body {
+            /* Sub-menu 4 ranah tepat di bawah tombol bawaan "Penilaian Akademik" */
+            #cs98-penilaian-submenu {
                 display: none;
                 flex-direction: column;
                 gap: 3px;
-                margin-top: 6px;
-                padding-left: 8px;
-                margin-left: 10px;
-                border-left: 1.5px solid rgba(148, 163, 184, 0.32);
+                width: 100%;
+                margin: 3px 0 6px;
+                padding: 3px 4px 3px 10px;
+                border-left: 1.5px solid rgba(148, 163, 184, 0.36);
+                margin-left: 14px;
+                width: calc(100% - 18px);
+                box-sizing: border-box;
             }
-            #cs98-penilaian-accordion.is-open .cs98-acc-body {
+            #cs98-penilaian-submenu.is-open {
                 display: flex;
             }
 
@@ -235,14 +208,14 @@
                 display: flex;
                 align-items: center;
                 justify-content: space-between;
-                gap: 7px;
-                padding: 7px 9px;
+                gap: 6px;
+                padding: 6px 9px;
                 border: 1px solid transparent;
                 border-radius: 9px;
                 background: transparent;
                 color: inherit;
                 font-family: inherit;
-                font-size: 0.79rem;
+                font-size: 0.78rem;
                 font-weight: 600;
                 text-align: left;
                 cursor: pointer;
@@ -250,7 +223,7 @@
                 box-sizing: border-box;
             }
             .cs98-domain-btn:hover {
-                background: rgba(148, 163, 184, 0.12);
+                background: rgba(148, 163, 184, 0.13);
             }
             .cs98-domain-btn.is-active {
                 font-weight: 800;
@@ -263,8 +236,8 @@
                 flex: 1;
             }
             .cs98-domain-dot {
-                width: 8px;
-                height: 8px;
+                width: 7px;
+                height: 7px;
                 border-radius: 50%;
                 flex-shrink: 0;
             }
@@ -277,11 +250,11 @@
                 flex-shrink: 0;
                 padding: 1px 6px;
                 border-radius: 999px;
-                font-size: 0.64rem;
+                font-size: 0.63rem;
                 font-weight: 800;
                 background: rgba(148, 163, 184, 0.18);
                 color: inherit;
-                opacity: 0.86;
+                opacity: 0.88;
                 white-space: nowrap;
             }
             .cs98-domain-badge.is-done {
@@ -295,9 +268,9 @@
                 opacity: 1;
             }
 
-            /* ========= BLOK TERISOLASI STUDIO PERANGKAT & AI ========= */
+            /* Blok Terisolasi Studio Perangkat & AI */
             #cs98-studio-section {
-                margin: 8px 8px 12px;
+                margin: 10px 8px 12px;
                 padding: 9px 6px 4px;
                 border-top: 1px dashed rgba(148, 163, 184, 0.35);
             }
@@ -386,7 +359,7 @@
             }
 
             @media print {
-                #cs98-penilaian-accordion,
+                #cs98-penilaian-submenu,
                 #cs98-studio-section,
                 #cs98-autofill-bar { display: none !important; }
             }
@@ -395,7 +368,7 @@
     }
 
     // =========================================================
-    // 2. EXACT-ROUTE REGISTRY (URUTAN SPESIFIK -> ANTI TABRAKAN)
+    // 2. EXACT-ROUTE REGISTRY & LENCANA PROGRES MIKRO
     // =========================================================
     function getHashPath() {
         return (String(window.location.hash || '').replace(/^#/, '').split('?')[0] || '/')
@@ -413,25 +386,28 @@
         return p.startsWith('/guru');
     }
 
-    // Cek 8 DPL PALING PERTAMA agar tidak pernah dianggap sebagai Penilaian Akademik!
     function getExactActiveDomainId(pathStr) {
         const p = String(pathStr || getHashPath()).toLowerCase().replace(/\/+$/, '');
+        // 1. Cek 8 DPL PALING PERTAMA agar tidak pernah bentrok dengan Penilaian Akademik!
         if (p.includes('penilaian-dpl') || /^\/guru\/(?:intrakurikuler\/)?dpl(?:\/|$)/.test(p)) {
             return 'dpl';
         }
+        // 2. Kokurikuler
+        if (p === '/guru/kokurikuler' || p.startsWith('/guru/kokurikuler/')) {
+            return 'kokurikuler';
+        }
+        // 3. Ekstrakurikuler
+        if (p === '/guru/ekstrakurikuler' || p.startsWith('/guru/ekstrakurikuler/')) {
+            return 'ekstrakurikuler';
+        }
+        // 4. Intrakurikuler (Akademik): cocokkan rute asli tombol Penilaian Akademik / penilaian intrakurikuler
+        const akRoute = (state.nativeAkademikRoute || state.resolvedDomainRoutes.akademik || '').toLowerCase();
         if (
-            p === '/guru/rekap-penilaian' || p.startsWith('/guru/rekap-penilaian/') ||
-            p === '/guru/rekap-nilai' || p.startsWith('/guru/rekap-nilai/') ||
+            (akRoute && (p === akRoute || p.startsWith(akRoute + '/'))) ||
             p === '/guru/intrakurikuler/penilaian' || p.startsWith('/guru/intrakurikuler/penilaian/') ||
             p === '/guru/penilaian-akademik' || p.startsWith('/guru/penilaian-akademik/')
         ) {
             return 'akademik';
-        }
-        if (p === '/guru/kokurikuler' || p.startsWith('/guru/kokurikuler/')) {
-            return 'kokurikuler';
-        }
-        if (p === '/guru/ekstrakurikuler' || p.startsWith('/guru/ekstrakurikuler/')) {
-            return 'ekstrakurikuler';
         }
         return '';
     }
@@ -456,7 +432,6 @@
         return { isGuruMapel, activeClassId };
     }
 
-    // Hitung lencana progres mikro ringan dari localStorage (tanpa efek samping)
     function computeDomainBadges(roleMeta) {
         const badges = {
             akademik: { text: '', cls: '' },
@@ -466,7 +441,6 @@
         };
 
         try {
-            // 1. Akademik: jumlah sesi di guru_rekap_tanggal_v1
             const rekapRaw = localStorage.getItem('edusmart_guru_rekap_tanggal_v1') || localStorage.getItem('guru_rekap_tanggal_v1');
             if (rekapRaw && rekapRaw[0] === '{') {
                 const obj = JSON.parse(rekapRaw);
@@ -478,22 +452,14 @@
                         if (Array.isArray(ldg?.entries)) totalSesi += ldg.entries.length;
                     });
                 }
-                if (totalSesi > 0) {
-                    badges.akademik = { text: `${totalSesi} sesi`, cls: 'is-primary' };
-                } else if (roleMeta.isGuruMapel) {
-                    badges.akademik = { text: 'Utama', cls: 'is-primary' };
-                }
+                if (totalSesi > 0) badges.akademik = { text: `${totalSesi} sesi`, cls: 'is-primary' };
+                else if (roleMeta.isGuruMapel) badges.akademik = { text: 'Utama', cls: 'is-primary' };
             } else if (roleMeta.isGuruMapel) {
                 badges.akademik = { text: 'Utama', cls: 'is-primary' };
             }
 
-            // 2. DPL / Kokurikuler / Ekstrakurikuler: deteksi ringan status hari ini / entri tercatat
             const today = todayISO();
-            let dplToday = false;
-            let dplCount = 0;
-            let kokuCount = 0;
-            let ekskulCount = 0;
-
+            let dplToday = false, dplCount = 0, kokuCount = 0, ekskulCount = 0;
             for (let i = 0; i < localStorage.length; i++) {
                 const k = localStorage.key(i) || '';
                 const kl = k.toLowerCase();
@@ -505,27 +471,23 @@
                     if (raw.includes(today)) dplToday = true;
                     try {
                         const p = JSON.parse(raw);
-                        if (Array.isArray(p)) dplCount += p.length;
-                        else if (p && typeof p === 'object') dplCount += Object.keys(p).length;
+                        dplCount += Array.isArray(p) ? p.length : (p && typeof p === 'object' ? Object.keys(p).length : 0);
                     } catch (e) {}
                 } else if (kl.includes('kokurikuler')) {
                     try {
                         const p = JSON.parse(raw);
-                        if (Array.isArray(p)) kokuCount += p.length;
-                        else if (p && typeof p === 'object') kokuCount += Object.keys(p).length;
+                        kokuCount += Array.isArray(p) ? p.length : (p && typeof p === 'object' ? Object.keys(p).length : 0);
                     } catch (e) {}
                 } else if (kl.includes('ekskul') || kl.includes('ekstrakurikuler')) {
                     try {
                         const p = JSON.parse(raw);
-                        if (Array.isArray(p)) ekskulCount += p.length;
-                        else if (p && typeof p === 'object') ekskulCount += Object.keys(p).length;
+                        ekskulCount += Array.isArray(p) ? p.length : (p && typeof p === 'object' ? Object.keys(p).length : 0);
                     } catch (e) {}
                 }
             }
 
             if (dplToday) badges.dpl = { text: 'Hari ini ✓', cls: 'is-done' };
             else if (dplCount > 0) badges.dpl = { text: 'Aktif', cls: '' };
-
             if (kokuCount > 0) badges.kokurikuler = { text: 'Aktif', cls: '' };
             if (ekskulCount > 0) badges.ekstrakurikuler = { text: 'Aktif', cls: '' };
         } catch (e) {}
@@ -534,7 +496,7 @@
     }
 
     // =========================================================
-    // 3. AUTO-DISCOVERY RUTE AKTUAL DARI app.js & MODUL STUDIO
+    // 3. AUTO-DISCOVERY RUTE DARI app.js & 3 MODUL STUDIO
     // =========================================================
     function findScriptUrlByHint(hint) {
         const scripts = Array.from(document.querySelectorAll('script[src]'));
@@ -556,7 +518,6 @@
             const code = await resp.text();
             if (!code) return;
 
-            // Temukan semua rute /guru/... yang memang terdaftar di app.js
             const foundRoutes = new Set();
             const rx = /['"`](#?\/guru\/[a-z0-9/_-]+)['"`]/gi;
             let m;
@@ -564,13 +525,9 @@
                 foundRoutes.add(m[1].replace(/^#/, '').replace(/\/+$/, '').toLowerCase());
             }
 
-            // Pilih rute paling tepat yang benar-benar ada di app.js untuk setiap ranah
             ASSESSMENT_DOMAINS.forEach(dom => {
-                if (dom.id === 'akademik') {
-                    // Akademik selalu utamakan Rekap Penilaian Terpadu (Tahap 95.1)
-                    state.resolvedDomainRoutes.akademik = '/guru/rekap-penilaian';
-                    return;
-                }
+                // Jika rute asli tombol Penilaian Akademik sudah terbaca dari DOM, pertahankan!
+                if (dom.id === 'akademik' && state.nativeAkademikRoute) return;
                 const hit = dom.routeCandidates.find(r => foundRoutes.has(r));
                 if (hit) state.resolvedDomainRoutes[dom.id] = hit;
             });
@@ -595,9 +552,7 @@
             );
             const bestRoute = sorted[0][0];
             const handlesRoute = new RegExp(`(?:startsWith|===|==|includes|navigateTo)\\s*\\(?\\s*['"\`]#?${bestRoute.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i').test(code);
-            if (handlesRoute) {
-                return { type: 'route', route: bestRoute, source: `script-route:${tool.scriptHint}` };
-            }
+            if (handlesRoute) return { type: 'route', route: bestRoute, source: `script-route:${tool.scriptHint}` };
         }
 
         const onclickRx = /onclick\s*=\s*["']([^"']{4,140})["']/gi;
@@ -671,6 +626,26 @@
         }
     }
 
+    function navigateToDomain(domainId) {
+        const dom = ASSESSMENT_DOMAINS.find(d => d.id === domainId);
+        if (!dom) return;
+
+        if (domainId === 'akademik') {
+            if (state.nativeAkademikRoute) {
+                navigateDirectClean(state.nativeAkademikRoute);
+                return;
+            }
+            if (state.nativeAkademikExpr) {
+                try {
+                    (new Function(state.nativeAkademikExpr)).call(window);
+                    return;
+                } catch (e) {}
+            }
+        }
+        const targetRoute = state.resolvedDomainRoutes[domainId] || dom.defaultRoute;
+        navigateDirectClean(targetRoute);
+    }
+
     async function openStudioToolDirect(toolId) {
         const tool = SIDEBAR_TOOLS.find(t => t.id === toolId);
         if (!tool) return;
@@ -711,8 +686,25 @@
     window.cs98OpenTool = openStudioToolDirect;
 
     // =========================================================
-    // 4. PASANG MENU LIPAT "PUSAT PENILAIAN" & BLOK STUDIO DI SIDEBAR
+    // 4. UPGRADE IN-PLACE TOMBOL BAWAAN "PENILAIAN AKADEMIK"
     // =========================================================
+    function toggleNativePenilaianAccordion() {
+        state.accordionOpen = !state.accordionOpen;
+        saveAccordionState(state.accordionOpen);
+        state.userCollapsedOnRoute = state.accordionOpen ? '' : getHashPath();
+        updateSidebarStates();
+    }
+
+    // Cegat klik di fase CAPTURE pada document agar handler lama tombol "Penilaian Akademik" TIDAK pernah ikut jalan!
+    document.addEventListener('click', (ev) => {
+        const trig = ev.target && ev.target.closest && ev.target.closest('[data-cs98-upgraded-trigger="1"]');
+        if (!trig) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        ev.stopImmediatePropagation();
+        toggleNativePenilaianAccordion();
+    }, true);
+
     function findLeftSidebarHost() {
         const candidates = Array.from(document.querySelectorAll('aside, [id*="sidebar" i], [class*="sidebar" i]'));
         for (const sb of candidates) {
@@ -730,6 +722,119 @@
         return null;
     }
 
+    function findNativePenilaianAkademikButton(sidebar) {
+        if (!sidebar) return null;
+        const already = sidebar.querySelector('[data-cs98-upgraded-trigger="1"]');
+        if (already) return already;
+
+        const items = Array.from(sidebar.querySelectorAll('button, a')).filter(el =>
+            !el.closest('#cs98-penilaian-submenu, #cs98-studio-section')
+        );
+        // Cari persis item "Penilaian Akademik" (bukan "Rekap Penilaian", bukan "Penilaian DPL")
+        return items.find(el => {
+            const txt = (el.textContent || '').replace(/[▾▴]/g, '').trim();
+            return /penilaian\s*akademik/i.test(txt) && !/rekap|dpl/i.test(txt);
+        }) || null;
+    }
+
+    function extractOriginalTargetFromNativeButton(btn) {
+        if (!btn) return;
+        const onclk = (btn.getAttribute('onclick') || '').trim();
+        const href = (btn.getAttribute('href') || '').trim();
+        const dRoute = (btn.getAttribute('data-route') || btn.getAttribute('data-path') || btn.getAttribute('data-nav') || '').trim();
+
+        let route = '';
+        if (dRoute && dRoute.includes('/guru')) {
+            route = dRoute.replace(/^#/, '');
+        } else if (href && href.includes('/guru')) {
+            route = href.replace(/^#/, '');
+        } else if (onclk) {
+            const mNav = onclk.match(/navigateTo\s*\(\s*['"`]([^'"`]+)['"`]\s*\)/i);
+            const mHash = onclk.match(/location\.hash\s*=\s*['"`](#?\/guru\/[^'"`]+)['"`]/i);
+            if (mNav) route = mNav[1].replace(/^#/, '');
+            else if (mHash) route = mHash[1].replace(/^#/, '');
+            else if (!state.nativeAkademikExpr) state.nativeAkademikExpr = onclk;
+        }
+
+        if (route) {
+            const clean = '/' + route.replace(/^\/+/, '').replace(/\/+$/, '').toLowerCase();
+            state.nativeAkademikRoute = clean;
+            state.resolvedDomainRoutes.akademik = clean;
+        }
+    }
+
+    function buildSubmenuElement() {
+        const sub = document.createElement('div');
+        sub.id = 'cs98-penilaian-submenu';
+        sub.className = `no-print ${state.accordionOpen ? 'is-open' : ''}`;
+        sub.setAttribute('data-lm97-keep', '1');
+
+        ASSESSMENT_DOMAINS.forEach(dom => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'cs98-domain-btn';
+            btn.setAttribute('data-cs98-domain', dom.id);
+            btn.title = `Buka ${dom.label}`;
+            btn.innerHTML = `
+                <span class="cs98-domain-left">
+                    <span class="cs98-domain-dot" style="background:${dom.color};"></span>
+                    <span class="cs98-domain-lbl">${dom.label}</span>
+                </span>
+                <span class="cs98-domain-badge" style="display:none;"></span>
+            `;
+            btn.addEventListener('click', (ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                navigateToDomain(dom.id);
+            });
+            sub.appendChild(btn);
+        });
+        return sub;
+    }
+
+    function upgradeNativePenilaianItemInPlace(sidebar) {
+        // Bersihkan blok terpisah lama Tahap 98.2 bila sempat ada
+        const oldSeparateAcc = document.getElementById('cs98-penilaian-accordion');
+        if (oldSeparateAcc) oldSeparateAcc.remove();
+
+        const nativeBtn = findNativePenilaianAkademikButton(sidebar);
+        if (!nativeBtn) {
+            state.nativeTriggerFound = false;
+            return;
+        }
+        state.nativeTriggerFound = true;
+
+        if (nativeBtn.getAttribute('data-cs98-upgraded-trigger') !== '1') {
+            extractOriginalTargetFromNativeButton(nativeBtn);
+            // Lepas atribut navigasi langsung agar tombol induk murni membuka/melipat 4 ranah
+            nativeBtn.removeAttribute('onclick');
+            if (nativeBtn.tagName === 'A') nativeBtn.setAttribute('href', 'javascript:void(0)');
+            nativeBtn.removeAttribute('data-route');
+            nativeBtn.removeAttribute('data-path');
+            nativeBtn.setAttribute('data-cs98-upgraded-trigger', '1');
+            nativeBtn.setAttribute('aria-expanded', state.accordionOpen ? 'true' : 'false');
+            nativeBtn.setAttribute('title', 'Klik untuk membuka pilihan penilaian: Akademik, 8 DPL, Kokurikuler & Ekstrakurikuler');
+        }
+
+        // Pastikan panah lipat (▾) & titik konteks menempel rapi di sisi kanan tombol bawaan
+        if (!nativeBtn.querySelector('.cs98-inline-tail')) {
+            const tail = document.createElement('span');
+            tail.className = 'cs98-inline-tail';
+            tail.setAttribute('data-lm97-keep', '1');
+            tail.innerHTML = `<span class="cs98-inline-dot"></span><span class="cs98-inline-chevron">▾</span>`;
+            nativeBtn.appendChild(tail);
+        }
+
+        // Tempelkan daftar 4 sub-menu tepat DI BAWAH tombol bawaan "Penilaian Akademik"
+        let sub = document.getElementById('cs98-penilaian-submenu');
+        if (!sub) {
+            sub = buildSubmenuElement();
+            nativeBtn.insertAdjacentElement('afterend', sub);
+        } else if (nativeBtn.nextElementSibling !== sub) {
+            nativeBtn.insertAdjacentElement('afterend', sub);
+        }
+    }
+
     function updateSidebarStates() {
         const curP = getHashPath();
         const activeDomainId = getExactActiveDomainId(curP);
@@ -737,29 +842,34 @@
         const roleMeta = getTeacherRoleMeta();
         const badges = computeDomainBadges(roleMeta);
 
-        // 1. Auto-buka accordion jika pengguna masuk ke salah satu ranah (kecuali baru sengaja dilipat di rute ini)
+        // Auto-buka sub-menu saat berada di salah satu dari 4 ranah (kecuali baru dilipat manual di rute ini)
         if (activeDomain && state.userCollapsedOnRoute !== curP && !state.accordionOpen) {
             state.accordionOpen = true;
             saveAccordionState(true);
         }
 
-        const acc = document.getElementById('cs98-penilaian-accordion');
-        if (acc) {
-            acc.classList.toggle('is-open', state.accordionOpen);
-            const trig = acc.querySelector('.cs98-acc-trigger');
-            if (trig) trig.setAttribute('aria-expanded', state.accordionOpen ? 'true' : 'false');
-
-            const actDot = acc.querySelector('.cs98-acc-active-dot');
-            if (actDot) {
+        const trig = document.querySelector('[data-cs98-upgraded-trigger="1"]');
+        if (trig) {
+            trig.setAttribute('aria-expanded', state.accordionOpen ? 'true' : 'false');
+            const dot = trig.querySelector('.cs98-inline-dot');
+            if (dot) {
                 if (activeDomain && !state.accordionOpen) {
-                    actDot.style.display = 'inline-block';
-                    actDot.style.background = activeDomain.color;
+                    dot.style.display = 'inline-block';
+                    dot.style.background = activeDomain.color;
                 } else {
-                    actDot.style.display = 'none';
+                    dot.style.display = 'none';
                 }
             }
+            // Jangan biarkan tombol induk menyala biru saat di luar 4 ranah (atau biarkan netral saat sub-menu terbuka agar fokus di sub-item aktif)
+            if (!activeDomain) {
+                trig.classList.remove('active', 'is-active', 'selected');
+            }
+        }
 
-            acc.querySelectorAll('.cs98-domain-btn').forEach(btn => {
+        const sub = document.getElementById('cs98-penilaian-submenu');
+        if (sub) {
+            sub.classList.toggle('is-open', state.accordionOpen);
+            sub.querySelectorAll('.cs98-domain-btn').forEach(btn => {
                 const did = btn.getAttribute('data-cs98-domain');
                 const dom = ASSESSMENT_DOMAINS.find(d => d.id === did);
                 const isAct = did === activeDomainId;
@@ -782,36 +892,23 @@
             });
         }
 
-        // 2. Update status aktif blok Studio Perangkat & AI
         document.querySelectorAll('#cs98-studio-section .cs98-studio-btn').forEach(btn => {
             const tid = btn.getAttribute('data-cs98-tool');
             const target = state.discoveredTargets[tid];
             const isAct = Boolean(target && target.type === 'route' && target.route && curP.startsWith(target.route.toLowerCase()));
             btn.classList.toggle('is-active', isAct);
         });
-
-        // 3. Koreksi sorotan .active keliru pada tombol native "Penilaian Akademik" saat berada di Penilaian DPL!
-        if (activeDomainId === 'dpl') {
-            const found = findLeftSidebarHost();
-            if (found) {
-                found.sidebar.querySelectorAll('button, a').forEach(el => {
-                    if (el.closest('#cs98-penilaian-accordion, #cs98-studio-section')) return;
-                    const txt = (el.textContent || '').trim();
-                    if (/penilaian\s*akademik/i.test(txt) && !/dpl/i.test(txt)) {
-                        el.classList.remove('active', 'is-active', 'selected');
-                    }
-                });
-            }
-        }
     }
 
-    function mountSidebarAccordionAndStudio() {
+    function mountSidebarUpgrades() {
         const p = getHashPath();
         if (!isTeacherRoute(p)) {
-            const oldAcc = document.getElementById('cs98-penilaian-accordion');
+            const oldSub = document.getElementById('cs98-penilaian-submenu');
             const oldSec = document.getElementById('cs98-studio-section');
-            if (oldAcc) oldAcc.remove();
+            const oldAcc = document.getElementById('cs98-penilaian-accordion');
+            if (oldSub) oldSub.remove();
             if (oldSec) oldSec.remove();
+            if (oldAcc) oldAcc.remove();
             return;
         }
 
@@ -819,69 +916,12 @@
 
         const found = findLeftSidebarHost();
         if (!found) return;
-        const { mountHost } = found;
+        const { sidebar, mountHost } = found;
 
-        // A. Pasang Menu Lipat "Pusat Penilaian" (4 Ranah)
-        let acc = document.getElementById('cs98-penilaian-accordion');
-        if (!acc) {
-            acc = document.createElement('div');
-            acc.id = 'cs98-penilaian-accordion';
-            acc.className = `no-print ${state.accordionOpen ? 'is-open' : ''}`;
-            acc.setAttribute('data-lm97-keep', '1');
+        // 1. Upgrade IN-PLACE tombol bawaan "Penilaian Akademik"
+        upgradeNativePenilaianItemInPlace(sidebar);
 
-            const trig = document.createElement('button');
-            trig.type = 'button';
-            trig.className = 'cs98-acc-trigger';
-            trig.setAttribute('aria-expanded', state.accordionOpen ? 'true' : 'false');
-            trig.title = 'Klik untuk membuka/melipat 4 ranah penilaian';
-            trig.innerHTML = `
-                <span class="cs98-acc-trigger-left">
-                    <span>📊</span>
-                    <span class="cs98-acc-trigger-label">Pusat Penilaian</span>
-                    <span class="cs98-acc-active-dot"></span>
-                </span>
-                <span class="cs98-acc-chevron">▾</span>
-            `;
-            trig.addEventListener('click', (ev) => {
-                ev.preventDefault();
-                ev.stopPropagation();
-                state.accordionOpen = !state.accordionOpen;
-                saveAccordionState(state.accordionOpen);
-                state.userCollapsedOnRoute = state.accordionOpen ? '' : getHashPath();
-                updateSidebarStates();
-            });
-            acc.appendChild(trig);
-
-            const body = document.createElement('div');
-            body.className = 'cs98-acc-body';
-            ASSESSMENT_DOMAINS.forEach(dom => {
-                const btn = document.createElement('button');
-                btn.type = 'button';
-                btn.className = 'cs98-domain-btn';
-                btn.setAttribute('data-cs98-domain', dom.id);
-                btn.title = `Buka Penilaian ${dom.label}`;
-                btn.innerHTML = `
-                    <span class="cs98-domain-left">
-                        <span class="cs98-domain-dot" style="background:${dom.color};"></span>
-                        <span class="cs98-domain-lbl">${dom.label}</span>
-                    </span>
-                    <span class="cs98-domain-badge" style="display:none;"></span>
-                `;
-                btn.addEventListener('click', (ev) => {
-                    ev.preventDefault();
-                    ev.stopPropagation();
-                    const route = state.resolvedDomainRoutes[dom.id] || dom.defaultRoute;
-                    navigateDirectClean(route);
-                });
-                body.appendChild(btn);
-            });
-            acc.appendChild(body);
-            mountHost.appendChild(acc);
-        } else if (acc.parentElement !== mountHost) {
-            mountHost.appendChild(acc);
-        }
-
-        // B. Pasang Blok Terisolasi "Studio Perangkat & AI" tepat di bawahnya
+        // 2. Blok Terisolasi "Studio Perangkat & AI" di bagian paling bawah sidebar
         let sec = document.getElementById('cs98-studio-section');
         if (!sec) {
             sec = document.createElement('div');
@@ -911,11 +951,6 @@
             mountHost.appendChild(sec);
         } else if (sec.parentElement !== mountHost) {
             mountHost.appendChild(sec);
-        }
-
-        // Pastikan urutan rapi: Pusat Penilaian di atas Studio Perangkat & AI
-        if (acc.nextElementSibling !== sec) {
-            acc.insertAdjacentElement('afterend', sec);
         }
 
         updateSidebarStates();
@@ -1015,12 +1050,9 @@
 
     function fixDomainTopbarBreadcrumb() {
         const activeDomainId = getExactActiveDomainId(getHashPath());
-        if (!activeDomainId) return;
+        if (!activeDomainId || activeDomainId === 'akademik') return;
         const dom = ASSESSMENT_DOMAINS.find(d => d.id === activeDomainId);
         if (!dom) return;
-
-        // Perbaiki hanya jika breadcrumb atas salah menampilkan "Penilaian Akademik" pada DPL/Kokurikuler/Ekskul
-        if (activeDomainId === 'akademik') return;
 
         const topNodes = document.querySelectorAll('header *, [class*="topbar" i] *, [id*="gp79" i] *');
         for (const el of topNodes) {
@@ -1097,7 +1129,7 @@
     function runCleanWorkspacePass() {
         ensureStyles();
         cleanupLegacyBannerAndMountAutofill();
-        mountSidebarAccordionAndStudio();
+        mountSidebarUpgrades();
         fixDomainTopbarBreadcrumb();
         hideDuplicateFloatingCloudBadge();
     }
@@ -1110,22 +1142,21 @@
     window.cs98Inspect = async function () {
         await discoverAllTargets();
         const domainRows = ASSESSMENT_DOMAINS.map(d => ({
-            ranah: d.label,
-            ruteTujuan: state.resolvedDomainRoutes[d.id] || d.defaultRoute,
+            subMenu: d.label,
+            ruteTujuan: (d.id === 'akademik' && state.nativeAkademikRoute)
+                ? state.nativeAkademikRoute
+                : (state.resolvedDomainRoutes[d.id] || d.defaultRoute),
             aktifSekarang: getExactActiveDomainId(getHashPath()) === d.id ? 'YA' : '-'
         }));
-        const studioRows = SIDEBAR_TOOLS.map(t => {
-            const tgt = state.discoveredTargets[t.id];
-            return {
-                studio: t.label,
-                tipeTarget: tgt?.type || '(belum ditemukan)',
-                targetAktual: tgt?.route || tgt?.fnName || tgt?.expr || '-'
-            };
-        });
-        console.log('=== DIAGNOSTIK TAHAP 98.2 (MENU LIPAT PUSAT PENILAIAN + STUDIO) ===');
+        console.log('=== DIAGNOSTIK TAHAP 98.3 (IN-PLACE UPGRADE PENILAIAN AKADEMIK) ===');
+        console.table([{
+            tombolBawaanDitemukan: state.nativeTriggerFound ? 'YA (Di-upgrade in-place)' : 'TIDAK',
+            ruteAsliTombolBawaan: state.nativeAkademikRoute || state.nativeAkademikExpr || '(fallback app.js)',
+            statusLipatan: state.accordionOpen ? 'TERBUKA' : 'TERLIPAT',
+            bannerLamaDisembunyikan: state.hiddenBannerCount
+        }]);
         console.table(domainRows);
-        console.table(studioRows);
-        return { domainRows, studioRows };
+        return { nativeTriggerFound: state.nativeTriggerFound, domainRows };
     };
 
     window.addEventListener('hashchange', () => {
@@ -1144,7 +1175,8 @@
                 m.target && m.target.closest && (
                     m.target.closest('#cs98-autofill-bar') ||
                     m.target.closest('#cs98-studio-section') ||
-                    m.target.closest('#cs98-penilaian-accordion')
+                    m.target.closest('#cs98-penilaian-submenu') ||
+                    m.target.closest('.cs98-inline-tail')
                 )
             );
             if (onlyOwn) return;
