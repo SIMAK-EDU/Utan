@@ -1,21 +1,29 @@
 /* =========================================================
-   TAHAP 98.6: CLEAN SIDEBAR + IN-PLACE ACCORDION "RPM"
-   (SETOR PERANGKAT & DOKUMENTASI TERPADU) + HAPUS DUPLIKAT
-   STUDIO BAWAH + SEMBUNYIKAN 2 KARTU SETOR DASHBOARD
+   TAHAP 98.7: EXACT SIDEBAR ROUTE LOCK (8 TUJUAN PERSIS) +
+   PERBAIKAN "BUAT & ARSIP RPM" + ZERO-WOBBLE ACCORDION
    (js/guru-clean-sidebar-ui.js)
-   - HAPUS TOTAL BLOK DUPLIKAT "STUDIO PERANGKAT & AI" DI SIDEBAR
-   - UPGRADE IN-PLACE "RPM Mendalam" -> "RPM ▾" (2 SUB-MENU):
-     1) Buat & Arsip RPM
-     2) Setor Perangkat & Dokumentasi (Ke Kepala Sekolah)
-   - SEMBUNYIKAN 2 KARTU SETOR DI #/guru/dashboard (PRE-PAINT!)
-   - PERTAHANKAN PENUH TAHAP 98.5:
-     * MENU LIPAT IN-PLACE "PENILAIAN AKADEMIK" (4 RANAH)
+   - KUNCI RUTE PERSIS MENU UTAMA SIDEBAR:
+     * Presensi Harian     -> /guru/intrakurikuler/presensi
+     * Data Kelas & Siswa  -> /guru/data-kelas/siswa
+     * Analisis Raport     -> /guru/intrakurikuler/analisis-raport
+     * Kokurikuler         -> /guru/kokurikuler (Dashboard)
+     * Ekstrakurikuler     -> /guru/ekstrakurikuler (Dashboard)
+   - KUNCI SUB-MENU "PENILAIAN AKADEMIK ▾":
+     * Intrakurikuler (Akademik) -> /guru/intrakurikuler/penilaian
+     * Intrakurikuler (8 DPL)    -> /guru/intrakurikuler/penilaian-dpl
+     * Kokurikuler               -> /guru/kokurikuler/rapor
+     * Ekstrakurikuler           -> /guru/ekstrakurikuler/penilaian
+   - PERBAIKAN "RPM ▾ -> BUAT & ARSIP RPM":
+     * SCAN RUTE RPM PERSIS DARI SKRIP SIDEBAR & app.js
+     * PERTAHANKAN HANDLER ASLI TOMBOL VIA BYPASS GATE TERKONTROL
+   - PERTAHANKAN PENUH TAHAP 98.5 & 98.6:
+     * HAPUS STUDIO BAWAH + SEMBUNYIKAN 2 KARTU SETOR DASHBOARD
      * PRE-INSERTION BANNER GATE & DPL ZERO-WOBBLE SHIELD
-     * BREADCRUMB AKURAT & HAPUS PIL CLOUD GANDA
+     * PEMISAHAN STATUS AKTIF (ANTI SOROTAN GANDA)
    - DIAGNOSTIK CONSOLE: cs98Inspect()
    ========================================================= */
 
-(function initCleanSidebarAndRpmAccordionTahap98_6() {
+(function initExactSidebarRouteLockTahap98_7() {
     if (window._cs98Initialized) return;
     window._cs98Initialized = true;
 
@@ -30,70 +38,119 @@
     const SETOR_ANY_CARD_RX      = /setor\s*perangkat\s*pembelajaran|setor\s*foto\s*&\s*laporan\s*dokumentasi/i;
     const DASH_KEEP_CARD_RX      = /presensi\s*harian|npsn\s*:|dashboard\s*administrasi|pilih\s*modul\s*di\s*bawah/i;
 
+    // 5 Menu Utama Sidebar yang Dikunci Rute Persisnya
+    const NATIVE_SIDEBAR_OVERRIDES = [
+        {
+            id: 'presensi',
+            label: 'Presensi Harian',
+            matchRx: /^presensi(?:\s*harian)?$/i,
+            route: '/guru/intrakurikuler/presensi',
+            title: 'Daftar Kehadiran Siswa (Intrakurikuler)',
+            isActiveFn: (p) => p === '/guru/intrakurikuler/presensi' || p.startsWith('/guru/intrakurikuler/presensi/')
+        },
+        {
+            id: 'data-kelas',
+            label: 'Data Kelas & Siswa',
+            matchRx: /^data\s*kelas(?:\s*&\s*siswa)?$/i,
+            route: '/guru/data-kelas/siswa',
+            title: 'Daftar Siswa Kelas & Akun Login Siswa',
+            isActiveFn: (p) => p === '/guru/data-kelas/siswa' || p.startsWith('/guru/data-kelas/siswa/') || p === '/guru/data-kelas'
+        },
+        {
+            id: 'analisis-raport',
+            label: 'Analisis Raport',
+            matchRx: /^analisis\s*(?:nilai\s*|ini\s*)?rapor[t]?$/i,
+            route: '/guru/intrakurikuler/analisis-raport',
+            title: 'Analisis Nilai Raport (Intrakurikuler)',
+            isActiveFn: (p) => p === '/guru/intrakurikuler/analisis-raport' || p.startsWith('/guru/intrakurikuler/analisis-raport/')
+        },
+        {
+            id: 'kokurikuler-dash',
+            label: 'Kokurikuler (Dashboard)',
+            matchRx: /^kokurikuler$/i,
+            route: '/guru/kokurikuler',
+            title: 'Dashboard Kokurikuler',
+            isActiveFn: (p) =>
+                (p === '/guru/kokurikuler' || p.startsWith('/guru/kokurikuler/')) &&
+                !(p === '/guru/kokurikuler/rapor' || p.startsWith('/guru/kokurikuler/rapor/'))
+        },
+        {
+            id: 'ekstrakurikuler-dash',
+            label: 'Ekstrakurikuler (Dashboard)',
+            matchRx: /^ekstrakurikuler$/i,
+            route: '/guru/ekstrakurikuler',
+            title: 'Dashboard Ekstrakurikuler',
+            isActiveFn: (p) =>
+                (p === '/guru/ekstrakurikuler' || p.startsWith('/guru/ekstrakurikuler/')) &&
+                !(p === '/guru/ekstrakurikuler/penilaian' || p.startsWith('/guru/ekstrakurikuler/penilaian/'))
+        }
+    ];
+
+    // 4 Sub-Menu di Bawah "Penilaian Akademik ▾" (Rute Persis!)
     const ASSESSMENT_DOMAINS = [
         {
             id: 'akademik',
             label: 'Intrakurikuler (Akademik)',
+            tooltip: 'Penilaian Akademik Intrakurikuler',
             breadcrumbGroup: 'Intrakurikuler',
             breadcrumbPage: 'Penilaian Akademik',
             color: '#2563eb',
             bgSoft: 'rgba(37, 99, 235, 0.14)',
             borderSoft: 'rgba(37, 99, 235, 0.36)',
-            defaultRoute: '/guru/intrakurikuler/penilaian',
-            routeCandidates: ['/guru/intrakurikuler/penilaian', '/guru/penilaian-akademik', '/guru/rekap-penilaian']
+            route: '/guru/intrakurikuler/penilaian'
         },
         {
             id: 'dpl',
             label: 'Intrakurikuler (8 DPL)',
+            tooltip: 'Observasi 8 Dimensi Profil Lulusan',
             breadcrumbGroup: 'Intrakurikuler',
             breadcrumbPage: 'Penilaian 8 DPL',
             color: '#7c3aed',
             bgSoft: 'rgba(124, 58, 237, 0.14)',
             borderSoft: 'rgba(124, 58, 237, 0.36)',
-            defaultRoute: '/guru/intrakurikuler/penilaian-dpl',
-            routeCandidates: ['/guru/intrakurikuler/penilaian-dpl', '/guru/penilaian-dpl']
+            route: '/guru/intrakurikuler/penilaian-dpl'
         },
         {
             id: 'kokurikuler',
             label: 'Kokurikuler',
-            breadcrumbGroup: 'Penilaian',
-            breadcrumbPage: 'Kokurikuler',
+            tooltip: 'Nilai & Rapor Kokurikuler',
+            breadcrumbGroup: 'Kokurikuler',
+            breadcrumbPage: 'Nilai & Rapor Kokurikuler',
             color: '#0d9488',
             bgSoft: 'rgba(13, 148, 136, 0.14)',
             borderSoft: 'rgba(13, 148, 136, 0.36)',
-            defaultRoute: '/guru/kokurikuler',
-            routeCandidates: ['/guru/kokurikuler']
+            route: '/guru/kokurikuler/rapor'
         },
         {
             id: 'ekstrakurikuler',
             label: 'Ekstrakurikuler',
-            breadcrumbGroup: 'Penilaian',
-            breadcrumbPage: 'Ekstrakurikuler',
+            tooltip: 'Penilaian & Uji Kecakapan Ekstrakurikuler',
+            breadcrumbGroup: 'Ekstrakurikuler',
+            breadcrumbPage: 'Penilaian & Uji Kecakapan',
             color: '#ea580c',
             bgSoft: 'rgba(234, 88, 12, 0.14)',
             borderSoft: 'rgba(234, 88, 12, 0.36)',
-            defaultRoute: '/guru/ekstrakurikuler',
-            routeCandidates: ['/guru/ekstrakurikuler']
+            route: '/guru/ekstrakurikuler/penilaian'
         }
     ];
 
+    // 2 Sub-Menu di Bawah "RPM ▾"
     const RPM_ITEMS = [
         {
             id: 'rpm-buat',
             label: 'Buat & Arsip RPM',
+            tooltip: 'Generator & Arsip Rencana Pembelajaran Mendalam (RPM)',
             color: '#0284c7',
             bgSoft: 'rgba(2, 132, 199, 0.14)',
-            borderSoft: 'rgba(2, 132, 199, 0.36)',
-            defaultRoute: '/guru/intrakurikuler/rpm',
-            routeCandidates: ['/guru/intrakurikuler/rpm', '/guru/rpm', '/guru/rpm-mendalam']
+            borderSoft: 'rgba(2, 132, 199, 0.36)'
         },
         {
             id: 'rpm-setor',
             label: 'Setor Perangkat & Dokumentasi',
+            tooltip: 'Setor RPM, Prota, Prosem, Foto & Laporan Kegiatan ke Kepala Sekolah',
             color: '#059669',
             bgSoft: 'rgba(5, 150, 105, 0.14)',
-            borderSoft: 'rgba(5, 150, 105, 0.36)',
-            defaultRoute: ''
+            borderSoft: 'rgba(5, 150, 105, 0.36)'
         }
     ];
 
@@ -108,24 +165,21 @@
         nativeAkademikExpr: '',
 
         nativeRpmTriggerFound: false,
+        nativeRpmBtnRef: null,
         nativeRpmRoute: '',
         nativeRpmExpr: '',
+        resolvedRpmRoute: '',
+        rpmRouteSource: '',
+        discoveredRpmRoutes: [],
+        allowNativeRpmClick: false,
 
-        resolvedDomainRoutes: {
-            akademik: '/guru/intrakurikuler/penilaian',
-            dpl: '/guru/intrakurikuler/penilaian-dpl',
-            kokurikuler: '/guru/kokurikuler',
-            ekstrakurikuler: '/guru/ekstrakurikuler'
-        },
-        resolvedRpmRoute: '/guru/intrakurikuler/rpm',
-
-        // Target terpadu Setor ke Kepala Sekolah (diprioritaskan Setor Perangkat & Foto)
         setorTarget: loadCachedSetorTarget(),
         setorFallbackTarget: null,
         liveSetorPerangkatCard: null,
         liveSetorFotoCard: null,
         pendingSetorClickUntil: 0,
 
+        lockedOverrideHits: {},
         discoveryDone: false,
         discoveryPromise: null,
         isApplying: false,
@@ -201,9 +255,9 @@
     function isRpmBaseRoute(p) {
         const s = String(p || getHashPath()).toLowerCase();
         if (isSetorActiveRoute(s)) return false;
-        const rr = (state.nativeRpmRoute || state.resolvedRpmRoute || '').toLowerCase();
+        const rr = (state.resolvedRpmRoute || state.nativeRpmRoute || '').toLowerCase();
         if (rr && (s === rr || s.startsWith(rr + '/'))) return true;
-        return s === '/guru/intrakurikuler/rpm' || s.startsWith('/guru/intrakurikuler/rpm/') || s === '/guru/rpm' || s.startsWith('/guru/rpm/');
+        return /^\/guru\/(?:intrakurikuler\/)?(?:rpm|rpp|modul-ajar|perangkat-ajar|pembelajaran-mendalam)(?:[/-]|$)/i.test(s);
     }
 
     function getExactActiveRpmItemId(pathStr) {
@@ -311,7 +365,6 @@
     function silenceNodeBeforeInsert(node) {
         if (!node || node.nodeType !== 1 || !isTeacherRoute()) return;
 
-        // 1. Cegat banner lama "Analisis Butir Soal & Studio Perangkat Asesmen"
         if (isBannerElementCandidate(node)) {
             node.setAttribute('data-cs98-hidden-banner', '1');
             node.style.setProperty('display', 'none', 'important');
@@ -319,13 +372,11 @@
             return;
         }
 
-        // 2. Cegat 2 kartu Setor di Dashboard Guru sebelum paint
         if (isDashboardRoute()) {
             if (isDashboardSetorShortcutCard(node)) {
                 markHiddenSetorCard(node);
                 return;
             }
-            // Jika yang disisipkan adalah wrapper berisi beberapa kartu, sembunyikan hanya kartu Setor di dalamnya
             const txt = node.textContent || '';
             if (txt.length < 18000 && SETOR_ANY_CARD_RX.test(txt) && node.querySelectorAll) {
                 hideSetorShortcutCardsInRoot(node);
@@ -334,10 +385,10 @@
     }
 
     (function installPreInsertionGate() {
-        const nativeInsertBefore = Node.prototype.insertBefore;
-        const nativeAppendChild  = Node.prototype.appendChild;
-        const nativePrepend      = Element.prototype.prepend;
-        const nativeInsertAdjEl  = Element.prototype.insertAdjacentElement;
+        const nativeInsertBefore  = Node.prototype.insertBefore;
+        const nativeAppendChild   = Node.prototype.appendChild;
+        const nativePrepend       = Element.prototype.prepend;
+        const nativeInsertAdjEl   = Element.prototype.insertAdjacentElement;
         const nativeInsertAdjHtml = Element.prototype.insertAdjacentHTML;
 
         Node.prototype.insertBefore = function cs98GateInsertBefore(newNode, refNode) {
@@ -397,7 +448,7 @@
     })();
 
     // =========================================================
-    // 2. CSS ANTI-GOYANG (DUA ACCORDION IN-PLACE + HIDE SETOR CARDS)
+    // 2. CSS ANTI-GOYANG & PERISAI KHUSUS RUTE DPL
     // =========================================================
     function ensureStyles() {
         if (document.getElementById('cs98-clean-css')) return;
@@ -415,7 +466,6 @@
             }
             [data-cs98-dup-cloud="1"] { display: none !important; }
 
-            /* Perisai instan khusus halaman Penilaian DPL */
             body.cs98-route-dpl #cs98-autofill-bar,
             body.cs98-route-dpl [id^="an73-entry"],
             body.cs98-route-dpl [id^="an73-banner"],
@@ -426,13 +476,11 @@
                 display: none !important;
             }
 
-            /* Kunci lebar kontainer scroll sidebar agar scrollbar muncul-hilang TIDAK menggeser teks */
             [data-cs98-sb-scroll="1"] {
                 scrollbar-gutter: stable !important;
                 overflow-x: hidden !important;
             }
 
-            /* Kunci baris tunggal pada kedua tombol induk (Penilaian Akademik & RPM) */
             [data-cs98-upgraded-trigger="1"],
             [data-cs98-rpm-trigger="1"] {
                 display: flex !important;
@@ -474,7 +522,6 @@
                 transform: rotate(180deg);
             }
 
-            /* Sub-menu lipat halus berbasis CSS Grid (0fr <-> 1fr) untuk Penilaian & RPM */
             #cs98-penilaian-submenu,
             #cs98-rpm-submenu {
                 display: grid;
@@ -609,7 +656,7 @@
     }
 
     // =========================================================
-    // 3. EXACT-ROUTE REGISTRY & CACHE LENCANA PROGRES
+    // 3. EXACT-ROUTE REGISTRY (PISAH TEGAS DASHBOARD VS PENILAIAN)
     // =========================================================
     function todayISO() {
         const d = new Date();
@@ -618,11 +665,14 @@
 
     function getExactActiveDomainId(pathStr) {
         const p = String(pathStr || getHashPath()).toLowerCase().replace(/\/+$/, '');
+        // 1. Intrakurikuler 8 DPL
         if (isDplRoute(p)) return 'dpl';
-        if (p === '/guru/kokurikuler' || p.startsWith('/guru/kokurikuler/')) return 'kokurikuler';
-        if (p === '/guru/ekstrakurikuler' || p.startsWith('/guru/ekstrakurikuler/')) return 'ekstrakurikuler';
-
-        const akRoute = (state.nativeAkademikRoute || state.resolvedDomainRoutes.akademik || '').toLowerCase();
+        // 2. Penilaian Kokurikuler -> KHUSUS /guru/kokurikuler/rapor (BUKAN dashboard /guru/kokurikuler!)
+        if (p === '/guru/kokurikuler/rapor' || p.startsWith('/guru/kokurikuler/rapor/')) return 'kokurikuler';
+        // 3. Penilaian Ekstrakurikuler -> KHUSUS /guru/ekstrakurikuler/penilaian (BUKAN dashboard /guru/ekstrakurikuler!)
+        if (p === '/guru/ekstrakurikuler/penilaian' || p.startsWith('/guru/ekstrakurikuler/penilaian/')) return 'ekstrakurikuler';
+        // 4. Penilaian Akademik Intrakurikuler
+        const akRoute = (state.nativeAkademikRoute || '/guru/intrakurikuler/penilaian').toLowerCase();
         if (
             (akRoute && (p === akRoute || p.startsWith(akRoute + '/'))) ||
             p === '/guru/intrakurikuler/penilaian' || p.startsWith('/guru/intrakurikuler/penilaian/') ||
@@ -706,8 +756,7 @@
                         const parsed = JSON.parse(raw);
                         if (Array.isArray(parsed)) setorCount += parsed.length;
                         else if (parsed && typeof parsed === 'object') {
-                            const vals = Object.values(parsed);
-                            vals.forEach(v => { if (Array.isArray(v)) setorCount += v.length; });
+                            Object.values(parsed).forEach(v => { if (Array.isArray(v)) setorCount += v.length; });
                         }
                     } catch (e) {}
                 }
@@ -726,23 +775,52 @@
     }
 
     // =========================================================
-    // 4. AUTO-DISCOVERY RUTE AKTUAL DARI app.js & SKRIP SETOR
+    // 4. AUTO-DISCOVERY RUTE AKTUAL RPM & SETOR DARI SKRIP
     // =========================================================
-    function findScriptUrlByHint(hint) {
-        const scripts = Array.from(document.querySelectorAll('script[src]'));
-        for (const s of scripts) {
-            const src = s.getAttribute('src') || '';
-            if (src.toLowerCase().includes(hint.toLowerCase())) {
-                try { return new URL(src, window.location.href).href; } catch (e) {}
+    function isValidSpecificRpmRoute(r) {
+        const s = String(r || '').toLowerCase().replace(/\/+$/, '');
+        if (!s || !s.startsWith('/guru/')) return false;
+        if (s === '/guru/dashboard' || s === '/guru/intrakurikuler') return false;
+        if (/setor|perangkat-asesmen|bank-soal|analisis|rekap|presensi|rapor|dpl|kokurikuler|ekstrakurikuler|data-kelas/i.test(s)) {
+            return false;
+        }
+        return true;
+    }
+
+    function extractRpmRouteNearLabel(code) {
+        if (!code) return '';
+        const labelRx = /rpm\s*mendalam|generator\s*rpm|arsip\s*rpm/gi;
+        let m;
+        while ((m = labelRx.exec(code)) !== null) {
+            const around = code.slice(Math.max(0, m.index - 280), Math.min(code.length, m.index + 280));
+            const rRx = /['"`](#?\/guru\/[a-z0-9/_-]+)['"`]/gi;
+            let rm;
+            while ((rm = rRx.exec(around)) !== null) {
+                const cand = '/' + rm[1].replace(/^#?\/+/, '').replace(/\/+$/, '').toLowerCase();
+                if (isValidSpecificRpmRoute(cand)) return cand;
             }
         }
-        try { return new URL('js/' + hint, window.location.href).href; } catch (e) { return ''; }
+        return '';
+    }
+
+    function extractAllRpmRoutesFromAppCode(code) {
+        const list = [];
+        if (!code) return list;
+        const rx = /['"`](#?\/guru\/[a-z0-9/_-]*(?:rpm|rpp|modul-ajar|perangkat-ajar|pembelajaran-mendalam)[a-z0-9/_-]*)['"`]/gi;
+        const seen = new Set();
+        let m;
+        while ((m = rx.exec(code)) !== null) {
+            const cand = '/' + m[1].replace(/^#?\/+/, '').replace(/\/+$/, '').toLowerCase();
+            if (!isValidSpecificRpmRoute(cand) || seen.has(cand)) continue;
+            seen.add(cand);
+            list.push(cand);
+        }
+        return list;
     }
 
     function extractSetorTargetFromCode(code, srcLabel) {
         if (!code || (!SETOR_PERANGKAT_RX.test(code) && !SETOR_FOTO_RX.test(code))) return null;
 
-        // 1. Cari rute spesifik /guru/...setor... di dalam file ini
         const routeRx = /['"`](#?\/guru\/[a-z0-9/_-]*(?:setor|dokumentasi|perangkat-kepsek|unggah-perangkat)[a-z0-9/_-]*)['"`]/gi;
         let m;
         while ((m = routeRx.exec(code)) !== null) {
@@ -751,7 +829,6 @@
             return { type: 'route', route: raw, source: `script-route:${srcLabel}` };
         }
 
-        // 2. Cari onclick pada markup kartu "Setor Perangkat Pembelajaran" atau "Setor Foto"
         const onclickRx = /onclick\s*=\s*["']([^"']{4,160})["']/gi;
         while ((m = onclickRx.exec(code)) !== null) {
             const expr = m[1].trim();
@@ -768,11 +845,9 @@
             }
         }
 
-        // 3. Cari fungsi global window.xxxOpen... di file setor
         const winFnRx = /window\.([A-Za-z0-9_$]+)\s*=\s*(?:async\s+)?function\b/g;
         const excludeRx = /close|hide|save|delete|remove|reset|submit|copy|print|export|download|toggle|select|filter|change|update|sync|inspect|debug|init|handleRoute/i;
-        let bestFn = '';
-        let bestScore = 0;
+        let bestFn = '', bestScore = 0;
         while ((m = winFnRx.exec(code)) !== null) {
             const fnName = m[1];
             if (typeof window[fnName] !== 'function' || excludeRx.test(fnName)) continue;
@@ -792,63 +867,64 @@
         if (state.discoveryPromise) return state.discoveryPromise;
 
         state.discoveryPromise = (async () => {
-            // A. Pindai rute di app.js
-            const appUrl = findScriptUrlByHint('app.js');
-            if (appUrl) {
+            const allScriptSrcs = Array.from(document.querySelectorAll('script[src]'))
+                .map(s => s.getAttribute('src') || '')
+                .filter(src =>
+                    src &&
+                    !/clean-sidebar|live-morph|saas-landing|rekap-terpadu|bank-soal|analisis|ai-soal|pdf-soal|perangkat-asesmen|supabase/i.test(src)
+                );
+
+            let sidebarMatchedRpmRoute = '';
+            const appRpmRoutes = [];
+
+            for (const src of allScriptSrcs) {
                 try {
-                    const resp = await fetch(appUrl, { cache: 'force-cache' });
-                    if (resp.ok) {
-                        const code = await resp.text();
-                        const foundRoutes = new Set();
-                        const rx = /['"`](#?\/guru\/[a-z0-9/_-]+)['"`]/gi;
-                        let m;
-                        while ((m = rx.exec(code)) !== null) {
-                            foundRoutes.add(m[1].replace(/^#/, '').replace(/\/+$/, '').toLowerCase());
+                    const url = new URL(src, window.location.href).href;
+                    const resp = await fetch(url, { cache: 'force-cache' });
+                    if (!resp.ok) continue;
+                    const code = await resp.text();
+                    if (!code) continue;
+
+                    // 1. Cari rute persis di samping label "RPM Mendalam" (termasuk pada skrip sidebar gp79!)
+                    if (!sidebarMatchedRpmRoute && /rpm\s*mendalam/i.test(code)) {
+                        const near = extractRpmRouteNearLabel(code);
+                        if (near) {
+                            sidebarMatchedRpmRoute = near;
+                            state.rpmRouteSource = `label-scan:${src}`;
                         }
-                        ASSESSMENT_DOMAINS.forEach(dom => {
-                            if (dom.id === 'akademik' && state.nativeAkademikRoute) return;
-                            const hit = dom.routeCandidates.find(r => foundRoutes.has(r));
-                            if (hit) state.resolvedDomainRoutes[dom.id] = hit;
+                    }
+
+                    // 2. Kumpulkan seluruh rute RPM aktual yang terdaftar di app.js / modul RPM
+                    if (/app\.js|rpm|intrakurikuler|guru/i.test(src)) {
+                        extractAllRpmRoutesFromAppCode(code).forEach(r => {
+                            if (!appRpmRoutes.includes(r)) appRpmRoutes.push(r);
                         });
-                        if (!state.nativeRpmRoute) {
-                            const rpmHit = RPM_ITEMS[0].routeCandidates.find(r => foundRoutes.has(r));
-                            if (rpmHit) state.resolvedRpmRoute = rpmHit;
-                        }
-                        if (!state.setorTarget) {
-                            const hit = extractSetorTargetFromCode(code, 'app.js');
-                            if (hit) saveCachedSetorTarget(hit);
+                    }
+
+                    // 3. Deteksi target Setor ke Kepala Sekolah
+                    if (!state.setorTarget && (SETOR_PERANGKAT_RX.test(code) || SETOR_FOTO_RX.test(code))) {
+                        const hit = extractSetorTargetFromCode(code, src);
+                        if (hit) {
+                            if (SETOR_PERANGKAT_RX.test(code)) saveCachedSetorTarget(hit);
+                            else if (!state.setorFallbackTarget) state.setorFallbackTarget = hit;
                         }
                     }
                 } catch (e) {}
             }
 
-            // B. Pindai skrip setor/dokumentasi/kepsek jika target setor belum ketemu
-            if (!state.setorTarget) {
-                const scripts = Array.from(document.querySelectorAll('script[src]'))
-                    .map(s => s.getAttribute('src') || '')
-                    .filter(src =>
-                        /setor|dokumentasi|perangkat|kepsek|guru/i.test(src) &&
-                        !/clean-sidebar|live-morph|saas-landing|rekap-terpadu|bank-soal|analisis|ai-soal|pdf-soal|perangkat-asesmen/i.test(src)
-                    );
+            state.discoveredRpmRoutes = appRpmRoutes;
 
-                for (const src of scripts) {
-                    try {
-                        const url = new URL(src, window.location.href).href;
-                        const resp = await fetch(url, { cache: 'force-cache' });
-                        if (!resp.ok) continue;
-                        const code = await resp.text();
-                        const isPerangkatFile = SETOR_PERANGKAT_RX.test(code);
-                        const hit = extractSetorTargetFromCode(code, src);
-                        if (hit) {
-                            if (isPerangkatFile) {
-                                saveCachedSetorTarget(hit);
-                                break;
-                            } else if (!state.setorFallbackTarget) {
-                                state.setorFallbackTarget = hit;
-                            }
-                        }
-                    } catch (e) {}
-                }
+            // Tentukan rute terbaik untuk "Buat & Arsip RPM" secara berurutan
+            if (sidebarMatchedRpmRoute) {
+                state.resolvedRpmRoute = sidebarMatchedRpmRoute;
+            } else if (isValidSpecificRpmRoute(state.nativeRpmRoute)) {
+                state.resolvedRpmRoute = state.nativeRpmRoute;
+                state.rpmRouteSource = 'native-btn-attr';
+            } else if (appRpmRoutes.length > 0) {
+                // Utamakan rute intrakurikuler/rpm terpendek
+                appRpmRoutes.sort((a, b) => a.length - b.length);
+                state.resolvedRpmRoute = appRpmRoutes[0];
+                state.rpmRouteSource = 'app-route-scan';
             }
 
             if (!state.setorTarget && state.setorFallbackTarget) {
@@ -863,7 +939,7 @@
     }
 
     // =========================================================
-    // 5. NAVIGASI BERSIH UNTUK 4 RANAH PENILAIAN & 2 ITEM RPM
+    // 5. NAVIGASI BERSIH & EKSEKUSI "BUAT & ARSIP RPM"
     // =========================================================
     function saveCurrentSidebarScroll() {
         const sc = document.querySelector('[data-cs98-sb-scroll="1"]');
@@ -921,7 +997,7 @@
                 } catch (e) {}
             }
         }
-        navigateDirectClean(state.resolvedDomainRoutes[domainId] || dom.defaultRoute);
+        navigateDirectClean(dom.route);
     }
 
     function triggerCardClickSafe(card) {
@@ -937,11 +1013,36 @@
         syncDplBodyClass(false);
 
         if (itemId === 'rpm-buat') {
-            if (state.nativeRpmRoute) { navigateDirectClean(state.nativeRpmRoute); return; }
+            if (!state.discoveryDone && !state.resolvedRpmRoute) {
+                await discoverAllTargets();
+            }
+
+            // 1. Prioritas 1: Rute RPM persis hasil pemindaian skrip / atribut tombol asli
+            const targetRoute = state.resolvedRpmRoute || (isValidSpecificRpmRoute(state.nativeRpmRoute) ? state.nativeRpmRoute : '');
+            if (targetRoute) {
+                navigateDirectClean(targetRoute);
+                return;
+            }
+
+            // 2. Prioritas 2: Jalankan ekspresi onclick asli tombol RPM Mendalam
             if (state.nativeRpmExpr) {
                 try { (new Function(state.nativeRpmExpr)).call(window); return; } catch (e) {}
             }
-            navigateDirectClean(state.resolvedRpmRoute || '/guru/intrakurikuler/rpm');
+
+            // 3. Prioritas 3: Bypass langsung ke handler JS asli tombol bawaan "RPM Mendalam" (anti gagal!)
+            const nativeBtn = document.querySelector('[data-cs98-rpm-trigger="1"]') || state.nativeRpmBtnRef;
+            if (nativeBtn && document.contains(nativeBtn)) {
+                state.allowNativeRpmClick = true;
+                try {
+                    nativeBtn.click();
+                } finally {
+                    setTimeout(() => { state.allowNativeRpmClick = false; }, 50);
+                }
+                return;
+            }
+
+            // 4. Fallback terakhir
+            navigateDirectClean('/guru/intrakurikuler/rpm');
             return;
         }
 
@@ -951,24 +1052,16 @@
             }
             const tgt = state.setorTarget || state.setorFallbackTarget;
 
-            // 1. Jika punya rute halaman langsung -> 1 klik langsung (0 bounce!)
-            if (tgt && tgt.type === 'route' && tgt.route) {
-                navigateDirectClean(tgt.route);
-                return;
-            }
-            // 2. Jika punya ekspresi onclick langsung -> eksekusi langsung
+            if (tgt && tgt.type === 'route' && tgt.route) { navigateDirectClean(tgt.route); return; }
             if (tgt && tgt.type === 'expr' && tgt.expr) {
                 try { (new Function(tgt.expr)).call(window); return; } catch (e) {}
             }
-            // 3. Jika punya fungsi global window -> panggil langsung
             if (tgt && tgt.type === 'fn' && typeof window[tgt.fnName] === 'function') {
                 try { window[tgt.fnName](); return; } catch (e) {}
             }
-            // 4. Fallback klik langsung kartu setor tersembunyi bila sedang di Dashboard
             if (triggerCardClickSafe(state.liveSetorPerangkatCard) || triggerCardClickSafe(state.liveSetorFotoCard)) {
                 return;
             }
-            // 5. Jika sedang di halaman lain & kartu memakai listener anonim -> muat Dashboard lalu klik 1x otomatis
             state.pendingSetorClickUntil = Date.now() + 2800;
             navigateDirectClean('/guru/dashboard');
         }
@@ -988,7 +1081,7 @@
     }
 
     // =========================================================
-    // 6. INTERSEPSI KLIK & UPGRADE IN-PLACE (PENILAIAN + RPM)
+    // 6. INTERSEPSI KLIK CAPTURE (ACCORDION + 5 MENU TERKUNCI)
     // =========================================================
     function togglePenilaianAccordion() {
         saveCurrentSidebarScroll();
@@ -1018,8 +1111,14 @@
 
     ['pointerdown', 'mousedown'].forEach(evtName => {
         document.addEventListener(evtName, (ev) => {
-            const trig = ev.target && ev.target.closest && ev.target.closest('[data-cs98-upgraded-trigger="1"], [data-cs98-rpm-trigger="1"]');
-            if (trig) {
+            const penTrig = ev.target && ev.target.closest && ev.target.closest('[data-cs98-upgraded-trigger="1"]');
+            if (penTrig) {
+                ev.stopPropagation();
+                ev.stopImmediatePropagation();
+                return;
+            }
+            const rpmTrig = ev.target && ev.target.closest && ev.target.closest('[data-cs98-rpm-trigger="1"]');
+            if (rpmTrig && !state.allowNativeRpmClick) {
                 ev.stopPropagation();
                 ev.stopImmediatePropagation();
                 return;
@@ -1031,6 +1130,7 @@
     });
 
     document.addEventListener('click', (ev) => {
+        // 1. Tombol Induk "Penilaian Akademik ▾"
         const penTrig = ev.target && ev.target.closest && ev.target.closest('[data-cs98-upgraded-trigger="1"]');
         if (penTrig) {
             ev.preventDefault();
@@ -1039,15 +1139,34 @@
             togglePenilaianAccordion();
             return;
         }
+
+        // 2. Tombol Induk "RPM ▾" (lewatkan jika klik bypass terprogram dari "Buat & Arsip RPM")
         const rpmTrig = ev.target && ev.target.closest && ev.target.closest('[data-cs98-rpm-trigger="1"]');
         if (rpmTrig) {
+            if (state.allowNativeRpmClick) return;
             ev.preventDefault();
             ev.stopPropagation();
             ev.stopImmediatePropagation();
             toggleRpmAccordion();
+            return;
+        }
+
+        // 3. 5 Menu Utama Sidebar yang Dikunci Rute Persisnya (Presensi, Data Kelas, Analisis Raport, Kokurikuler, Ekstrakurikuler)
+        const lockedNav = ev.target && ev.target.closest && ev.target.closest('[data-cs98-route-lock]');
+        if (lockedNav) {
+            const targetRoute = lockedNav.getAttribute('data-cs98-target');
+            if (targetRoute) {
+                ev.preventDefault();
+                ev.stopPropagation();
+                ev.stopImmediatePropagation();
+                navigateDirectClean(targetRoute);
+            }
         }
     }, true);
 
+    // =========================================================
+    // 7. UPGRADE IN-PLACE SIDEBAR & KUNCI 5 MENU UTAMA
+    // =========================================================
     function findLeftSidebarHost() {
         const candidates = Array.from(document.querySelectorAll('aside, [id*="sidebar" i], [class*="sidebar" i]'));
         for (const sb of candidates) {
@@ -1067,7 +1186,14 @@
         if (!btn) return { route: '', expr: '' };
         const onclk  = (btn.getAttribute('onclick') || '').trim();
         const href   = (btn.getAttribute('href') || '').trim();
-        const dRoute = (btn.getAttribute('data-route') || btn.getAttribute('data-path') || btn.getAttribute('data-nav') || '').trim();
+        const dRoute = (
+            btn.getAttribute('data-route') ||
+            btn.getAttribute('data-path') ||
+            btn.getAttribute('data-nav') ||
+            btn.getAttribute('data-url') ||
+            btn.getAttribute('data-target') ||
+            ''
+        ).trim();
 
         let route = '';
         let expr = '';
@@ -1105,7 +1231,43 @@
         }
     }
 
-    // A. Upgrade In-Place Tombol "Penilaian Akademik"
+    function cleanLabelText(el) {
+        return (el.textContent || '')
+            .replace(/[▾▴]/g, '')
+            .replace(/^[^\p{L}\p{N}]+/u, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+    }
+
+    // Kunci 5 Menu Utama Sidebar ke Rute Persisnya
+    function lockNativeSidebarOverrides(sidebar) {
+        if (!sidebar) return;
+        const nativeBtns = Array.from(sidebar.querySelectorAll('button, a')).filter(el =>
+            !el.closest('#cs98-penilaian-submenu, #cs98-rpm-submenu') &&
+            !el.hasAttribute('data-cs98-upgraded-trigger') &&
+            !el.hasAttribute('data-cs98-rpm-trigger')
+        );
+
+        NATIVE_SIDEBAR_OVERRIDES.forEach(ov => {
+            let btn = sidebar.querySelector(`[data-cs98-route-lock="${ov.id}"]`);
+            if (!btn) {
+                btn = nativeBtns.find(el => ov.matchRx.test(cleanLabelText(el))) || null;
+                if (btn) {
+                    btn.setAttribute('data-cs98-route-lock', ov.id);
+                    btn.setAttribute('data-cs98-target', ov.route);
+                    btn.setAttribute('title', ov.title);
+                    // Lepas atribut navigasi lama agar klik murni lewat rute terkunci
+                    btn.removeAttribute('onclick');
+                    btn.removeAttribute('data-route');
+                    btn.removeAttribute('data-path');
+                    if (btn.tagName === 'A') btn.setAttribute('href', '#' + ov.route);
+                }
+            }
+            state.lockedOverrideHits[ov.id] = Boolean(btn);
+        });
+    }
+
+    // A. Upgrade In-Place "Penilaian Akademik ▾"
     function findNativePenilaianAkademikButton(sidebar) {
         if (!sidebar) return null;
         const already = sidebar.querySelector('[data-cs98-upgraded-trigger="1"]');
@@ -1114,7 +1276,7 @@
             !el.closest('#cs98-penilaian-submenu, #cs98-rpm-submenu')
         );
         return items.find(el => {
-            const txt = (el.textContent || '').replace(/[▾▴]/g, '').trim();
+            const txt = cleanLabelText(el);
             return /penilaian\s*akademik/i.test(txt) && !/rekap|dpl/i.test(txt);
         }) || null;
     }
@@ -1133,7 +1295,7 @@
             btn.type = 'button';
             btn.className = 'cs98-domain-btn';
             btn.setAttribute('data-cs98-domain', dom.id);
-            btn.title = `Buka ${dom.label}`;
+            btn.title = dom.tooltip || dom.label;
             btn.innerHTML = `
                 <span class="cs98-domain-left">
                     <span class="cs98-domain-dot" style="background:${dom.color};"></span>
@@ -1163,19 +1325,16 @@
 
         if (nativeBtn.getAttribute('data-cs98-upgraded-trigger') !== '1') {
             const extracted = extractNativeTargetFromButton(nativeBtn);
-            if (extracted.route) {
-                state.nativeAkademikRoute = extracted.route;
-                state.resolvedDomainRoutes.akademik = extracted.route;
-            } else if (extracted.expr && !state.nativeAkademikExpr) {
-                state.nativeAkademikExpr = extracted.expr;
-            }
+            if (extracted.route) state.nativeAkademikRoute = extracted.route;
+            else if (extracted.expr && !state.nativeAkademikExpr) state.nativeAkademikExpr = extracted.expr;
+
             nativeBtn.removeAttribute('onclick');
             if (nativeBtn.tagName === 'A') nativeBtn.setAttribute('href', 'javascript:void(0)');
             nativeBtn.removeAttribute('data-route');
             nativeBtn.removeAttribute('data-path');
             nativeBtn.setAttribute('data-cs98-upgraded-trigger', '1');
             nativeBtn.setAttribute('aria-expanded', state.accordionOpen ? 'true' : 'false');
-            nativeBtn.setAttribute('title', 'Klik untuk membuka pilihan penilaian: Akademik, 8 DPL, Kokurikuler & Ekstrakurikuler');
+            nativeBtn.setAttribute('title', 'Penilaian: Akademik, 8 DPL, Rapor Kokurikuler & Uji Kecakapan Ekstrakurikuler');
         }
 
         attachInlineTail(nativeBtn);
@@ -1190,7 +1349,7 @@
         }
     }
 
-    // B. Upgrade In-Place Tombol "RPM Mendalam" -> "RPM ▾" (2 Sub-Menu)
+    // B. Upgrade In-Place "RPM Mendalam" -> "RPM ▾" (PERTAHANKAN HANDLER ASLI!)
     function findNativeRpmButton(sidebar) {
         if (!sidebar) return null;
         const already = sidebar.querySelector('[data-cs98-rpm-trigger="1"]');
@@ -1198,10 +1357,7 @@
         const items = Array.from(sidebar.querySelectorAll('button, a')).filter(el =>
             !el.closest('#cs98-penilaian-submenu, #cs98-rpm-submenu')
         );
-        return items.find(el => {
-            const txt = (el.textContent || '').replace(/[▾▴]/g, '').trim();
-            return /^rpm(?:\s*mendalam)?$/i.test(txt);
-        }) || null;
+        return items.find(el => /^rpm(?:\s*mendalam)?$/i.test(cleanLabelText(el))) || null;
     }
 
     function buildRpmSubmenu(instantMount = true) {
@@ -1218,7 +1374,7 @@
             btn.type = 'button';
             btn.className = 'cs98-domain-btn';
             btn.setAttribute('data-cs98-rpm-item', item.id);
-            btn.title = item.label;
+            btn.title = item.tooltip || item.label;
             btn.innerHTML = `
                 <span class="cs98-domain-left">
                     <span class="cs98-domain-dot" style="background:${item.color};"></span>
@@ -1245,25 +1401,27 @@
             return;
         }
         state.nativeRpmTriggerFound = true;
+        state.nativeRpmBtnRef = nativeBtn;
 
-        // Pastikan kata "Mendalam" selalu hilang -> tampil bersih "RPM"
         renameTextNodesInElement(nativeBtn, /rpm\s*mendalam/gi, 'RPM');
 
         if (nativeBtn.getAttribute('data-cs98-rpm-trigger') !== '1') {
             const extracted = extractNativeTargetFromButton(nativeBtn);
-            if (extracted.route) {
+            if (isValidSpecificRpmRoute(extracted.route)) {
                 state.nativeRpmRoute = extracted.route;
-                state.resolvedRpmRoute = extracted.route;
+                if (!state.resolvedRpmRoute) {
+                    state.resolvedRpmRoute = extracted.route;
+                    state.rpmRouteSource = 'native-btn-attr';
+                }
             } else if (extracted.expr && !state.nativeRpmExpr) {
                 state.nativeRpmExpr = extracted.expr;
             }
-            nativeBtn.removeAttribute('onclick');
-            if (nativeBtn.tagName === 'A') nativeBtn.setAttribute('href', 'javascript:void(0)');
-            nativeBtn.removeAttribute('data-route');
-            nativeBtn.removeAttribute('data-path');
+            // PENTING: JANGAN hapus onclick / listener asli tombol RPM!
+            // Klik pengguna sudah dicegat penuh pada fase capture document (toggle accordion),
+            // sehingga handler asli tetap utuh untuk bypass "Buat & Arsip RPM" bila diperlukan.
             nativeBtn.setAttribute('data-cs98-rpm-trigger', '1');
             nativeBtn.setAttribute('aria-expanded', state.rpmAccordionOpen ? 'true' : 'false');
-            nativeBtn.setAttribute('title', 'RPM — Buat & Arsip RPM serta Setor Perangkat & Dokumentasi ke Kepala Sekolah');
+            nativeBtn.setAttribute('title', 'RPM — Buat & Arsip RPM serta Setor Perangkat & Dokumentasi');
         }
 
         attachInlineTail(nativeBtn);
@@ -1286,7 +1444,19 @@
         const activeRpm = RPM_ITEMS.find(it => it.id === activeRpmId) || null;
         const badges = getCachedDomainBadges(forceBadgeRefresh);
 
-        // 1. State Accordion Penilaian Akademik
+        // 1. Sinkron status aktif 5 menu utama terkunci (ANTI SOROTAN GANDA!)
+        NATIVE_SIDEBAR_OVERRIDES.forEach(ov => {
+            const btn = document.querySelector(`[data-cs98-route-lock="${ov.id}"]`);
+            if (!btn) return;
+            const shouldBeActive = ov.isActiveFn(curP);
+            if (shouldBeActive) {
+                if (!btn.classList.contains('active')) btn.classList.add('active');
+            } else {
+                btn.classList.remove('active', 'is-active', 'selected');
+            }
+        });
+
+        // 2. State Accordion Penilaian Akademik
         if (activeDomain && state.userCollapsedOnRoute !== curP && !state.accordionOpen) {
             state.accordionOpen = true;
             saveFlag(PENILAIAN_ACC_KEY, true);
@@ -1341,7 +1511,7 @@
             });
         }
 
-        // 2. State Accordion RPM (Buat & Arsip RPM + Setor Perangkat & Dokumentasi)
+        // 3. State Accordion RPM
         if (activeRpm && state.userCollapsedRpmOnRoute !== curP && !state.rpmAccordionOpen) {
             state.rpmAccordionOpen = true;
             saveFlag(RPM_ACC_KEY, true);
@@ -1398,7 +1568,6 @@
     }
 
     function mountSidebarUpgrades(instantMount = true, forceBadgeRefresh = false) {
-        // Pastikan blok lama "STUDIO PERANGKAT & AI" (Tahap 98.1–98.5) selalu bersih terhapus!
         const oldStudio = document.getElementById('cs98-studio-section');
         if (oldStudio) oldStudio.remove();
         const oldAcc = document.getElementById('cs98-penilaian-accordion');
@@ -1426,12 +1595,13 @@
 
         upgradeNativePenilaianItemInPlace(sidebar, instantMount);
         upgradeNativeRpmItemInPlace(sidebar, instantMount);
+        lockNativeSidebarOverrides(sidebar);
         updateSidebarStates(forceBadgeRefresh);
         restoreCurrentSidebarScroll(mountHost);
     }
 
     // =========================================================
-    // 7. SEMBUNYIKAN 2 KARTU SETOR DASHBOARD & BANNER LAMA
+    // 8. SEMBUNYIKAN 2 KARTU SETOR DASHBOARD, BANNER & BREADCRUMB
     // =========================================================
     function hideSetorShortcutCardsInRoot(rootEl) {
         if (!rootEl || !isDashboardRoute()) return;
@@ -1443,7 +1613,6 @@
             const txt = (el.textContent || '').trim();
             if (!SETOR_ANY_CARD_RX.test(txt)) continue;
 
-            // Naik ke kartu pembungkus kartu setor terkecil (STOP sebelum menyentuh kartu lain seperti Presensi / Identitas!)
             let bestCard = null;
             let cur = el;
             let hops = 0;
@@ -1453,14 +1622,12 @@
                 if (DASH_KEEP_CARD_RX.test(cTxt)) break;
                 if (cur.querySelector && cur.querySelector('form, table, input[type="file"], textarea')) break;
                 if (cTxt.length <= 650) bestCard = cur;
-                // Jika sampai pada elemen button/a/card/section atau saudara dari kartu lain, berhenti
                 if (cur.tagName === 'BUTTON' || cur.tagName === 'A' || cur.tagName === 'ARTICLE') break;
                 const parentTxt = cur.parentElement ? (cur.parentElement.textContent || '') : '';
                 if (DASH_KEEP_CARD_RX.test(parentTxt)) break;
                 cur = cur.parentElement;
                 hops++;
             }
-
             if (bestCard) markHiddenSetorCard(bestCard);
         }
     }
@@ -1503,13 +1670,11 @@
             return;
         }
 
-        // 1. Sembunyikan 2 kartu Setor di Dashboard Guru
         if (isDashboardRoute(p)) {
             const appEl = document.getElementById('app');
             if (appEl) hideSetorShortcutCardsInRoot(appEl);
         }
 
-        // 2. Sembunyikan banner 7 tombol lama
         const banners = findAllLegacyAssessmentBanners();
         let primaryBanner = null;
         banners.forEach(banner => {
@@ -1626,7 +1791,7 @@
     }
 
     // =========================================================
-    // 8. PRE-PAINT SYNCHRONOUS RUNNER & DIAGNOSTIK (cs98Inspect())
+    // 9. PRE-PAINT SYNCHRONOUS RUNNER & DIAGNOSTIK (cs98Inspect())
     // =========================================================
     function runCleanWorkspacePass(forceRefresh = false) {
         if (state.isApplying) return;
@@ -1646,19 +1811,42 @@
 
     window.cs98Inspect = async function () {
         await discoverAllTargets();
-        const summary = {
-            versi: '98.6 (RPM Accordion + Clean Studio + Hide Setor Cards)',
-            studioBawahDihapus: !document.getElementById('cs98-studio-section') ? 'YA' : 'TIDAK',
-            tombolRpmDiUpgrade: state.nativeRpmTriggerFound ? 'YA (Label: RPM)' : 'TIDAK',
-            ruteBuatRpm: state.nativeRpmRoute || state.resolvedRpmRoute,
-            targetSetorTerpadu: state.setorTarget?.route || state.setorTarget?.fnName || state.setorTarget?.expr || '(klik langsung kartu tersembunyi)',
-            sumberTargetSetor: state.setorTarget?.source || (state.liveSetorPerangkatCard ? 'live-card-ref' : '-'),
-            kartuSetorDisembunyikan: state.hiddenSetorCardCount,
-            bannerDicegatSebelumPaint: state.prePaintBlockedBanners
-        };
-        console.log('=== DIAGNOSTIK TAHAP 98.6 ===');
-        console.table([summary]);
-        return summary;
+        const curP = getHashPath();
+        const routeTable = [
+            ...NATIVE_SIDEBAR_OVERRIDES.map(ov => ({
+                menuSidebar: ov.label,
+                ruteTerkunci: ov.route,
+                tombolDitemukan: state.lockedOverrideHits[ov.id] ? 'YA' : 'TIDAK',
+                aktifSekarang: ov.isActiveFn(curP) ? 'YA' : '-'
+            })),
+            ...ASSESSMENT_DOMAINS.map(d => ({
+                menuSidebar: `Penilaian ▾ → ${d.label}`,
+                ruteTerkunci: d.id === 'akademik' ? (state.nativeAkademikRoute || d.route) : d.route,
+                tombolDitemukan: state.nativeTriggerFound ? 'YA' : 'TIDAK',
+                aktifSekarang: getExactActiveDomainId(curP) === d.id ? 'YA' : '-'
+            })),
+            {
+                menuSidebar: 'RPM ▾ → Buat & Arsip RPM',
+                ruteTerkunci: state.resolvedRpmRoute || '(bypass handler asli)',
+                tombolDitemukan: state.nativeRpmTriggerFound ? 'YA' : 'TIDAK',
+                aktifSekarang: getExactActiveRpmItemId(curP) === 'rpm-buat' ? 'YA' : '-'
+            },
+            {
+                menuSidebar: 'RPM ▾ → Setor Perangkat & Dokumentasi',
+                ruteTerkunci: state.setorTarget?.route || state.setorTarget?.fnName || '(klik kartu setor)',
+                tombolDitemukan: state.nativeRpmTriggerFound ? 'YA' : 'TIDAK',
+                aktifSekarang: getExactActiveRpmItemId(curP) === 'rpm-setor' ? 'YA' : '-'
+            }
+        ];
+        console.log('=== DIAGNOSTIK TAHAP 98.7 (EXACT SIDEBAR ROUTE LOCK) ===');
+        console.table([{
+            ruteSaatIni: curP,
+            ruteRpmTerpilih: state.resolvedRpmRoute || '(bypass native)',
+            sumberDeteksiRpm: state.rpmRouteSource || 'native-bypass',
+            kandidatRpmDiAppJs: state.discoveredRpmRoutes.join(', ') || '-'
+        }]);
+        console.table(routeTable);
+        return { curP, resolvedRpmRoute: state.resolvedRpmRoute, routeTable };
     };
 
     window.addEventListener('hashchange', () => {
