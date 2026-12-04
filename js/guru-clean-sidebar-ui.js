@@ -1,22 +1,24 @@
 /* =========================================================
-   TAHAP 98.4: ZERO-WOBBLE IN-PLACE ACCORDION "PENILAIAN AKADEMIK"
-   + CLEAN BANNER + ISOLATED STUDIO SIDEBAR
+   TAHAP 98.5: DPL ZERO-WOBBLE SHIELD (PRE-INSERTION BANNER GATE)
+   + IN-PLACE ACCORDION "PENILAIAN AKADEMIK" + STUDIO SIDEBAR
    (js/guru-clean-sidebar-ui.js)
-   - FIX GOYANG SAAT DIKLIK:
-     1) PRE-PAINT SYNC PASS (0 ms DELAY SAAT PINDAH RUTE / MUTASI)
-     2) SCROLLBAR-GUTTER STABLE PADA SIDEBAR (ANTI GESER KIRI-KANAN)
-     3) ANIMASI LIPAT HALUS CSS GRID (0fr <-> 1fr) + NO-ANIM REMOUNT
-     4) KUNCI POSISI SCROLL SIDEBAR & FONT-WEIGHT STABIL (ANTI LOMPAT)
-   - CACHE LENCANA PROGRES AGAR MUTATION PASS < 1 ms
-   - TETAP BERSIHKAN BANNER 7 TOMBOL, BREADCRUMB & PIL CLOUD GANDA
+   - FIX GOYANG KHUSUS PENILAIAN DPL:
+     1) PRE-INSERTION GATE (insertAdjacentHTML / insertBefore /
+        appendChild / prepend) -> SEMBUNYIKAN BANNER SEBELUM PAINT!
+     2) HAPUS SYARAT >= 2 TOMBOL (CEGAH FLASH 1-TOMBOL -> SNAP BACK)
+     3) PERISAI CSS body.cs98-route-dpl AKTIF INSTAN SAAT KLIK 8 DPL
+     4) KUNCI TINGGI #app & SCROLL SAAT KLIK PREDIKAT DI HALAMAN DPL
+     5) HENTIKAN REBUTAN KELAS .active DI SIDEBAR PADA RUTE DPL
    - DIAGNOSTIK CONSOLE: cs98Inspect()
    ========================================================= */
 
-(function initCleanSidebarZeroWobbleTahap98_4() {
+(function initCleanSidebarDplShieldTahap98_5() {
     if (window._cs98Initialized) return;
     window._cs98Initialized = true;
 
     const ACCORDION_STATE_KEY = 'cs98_penilaian_accordion_open_v2';
+    const LEGACY_BANNER_TITLE_RX = /analisis\s*butir\s*soal\s*&\s*studio\s*perangkat\s*asesmen/i;
+    const DPL_MAIN_CONTENT_RX = /2\.5\s*penilaian\s*dpl|observasi\s*8\s*dimensi\s*profil\s*lulusan/i;
 
     const ASSESSMENT_DOMAINS = [
         {
@@ -107,8 +109,6 @@
         '/guru/ekstrakurikuler'
     ]);
 
-    const BANNER_BTN_RX = /rakit\s*dari\s*bank\s*soal|buat\s*soal\s*ai|upload\s*pdf\s*soal|analisis\s*nilai\s*&\s*bobot|kisi[\s-]*kisi.*kktp|brankas\s*rekap/i;
-
     const state = {
         accordionOpen: loadSavedAccordionState(),
         userCollapsedOnRoute: '',
@@ -129,6 +129,8 @@
         lastCloudCheckAt: 0,
         cachedBadges: null,
         cachedBadgesAt: 0,
+        dplLockTimer: 0,
+        prePaintBlockedBanners: 0,
         hiddenBannerCount: 0,
         cloudBadgeCleaned: false,
         breadcrumbFixed: false
@@ -150,24 +152,149 @@
         } catch (e) {}
     }
 
+    function getHashPath() {
+        return (String(window.location.hash || '').replace(/^#/, '').split('?')[0] || '/')
+            .trim()
+            .replace(/\/+$/, '')
+            .toLowerCase() || '/';
+    }
+
+    function isTeacherRoute(p) {
+        return String(p || getHashPath()).startsWith('/guru');
+    }
+
+    function isDplRoute(p) {
+        const s = String(p || getHashPath()).toLowerCase();
+        return s.includes('penilaian-dpl') || /^\/guru\/(?:intrakurikuler\/)?dpl(?:\/|$)/.test(s);
+    }
+
+    function syncDplBodyClass(forceDpl) {
+        if (!document.body) return;
+        const active = typeof forceDpl === 'boolean' ? forceDpl : isDplRoute(getHashPath());
+        if (document.body.classList.contains('cs98-route-dpl') !== active) {
+            document.body.classList.toggle('cs98-route-dpl', active);
+        }
+    }
+
     // =========================================================
-    // 1. CSS ANTI-GOYANG (STABLE GUTTER, SMOOTH GRID & FIXED WEIGHT)
+    // 1. PRE-INSERTION BANNER GATE (CEGAT 0 ms SEBELUM PAINT!)
+    // =========================================================
+    function isBannerElementCandidate(node) {
+        if (!node || node.nodeType !== 1) return false;
+        const tag = node.tagName;
+        if (tag !== 'DIV' && tag !== 'SECTION' && tag !== 'ARTICLE' && tag !== 'ASIDE') return false;
+        if (node.id === 'app' || node.id === 'rt95-terpadu-root' || node.id === 'cs98-autofill-bar') return false;
+        if (node.getAttribute('data-cs98-hidden-banner') === '1') return false;
+
+        // Jangan pernah menyembunyikan kontainer halaman utama DPL atau tabel
+        if (node.querySelector && node.querySelector('table, main')) return false;
+        const txt = node.textContent || '';
+        if (txt.length < 24 || txt.length > 1800) return false;
+        if (DPL_MAIN_CONTENT_RX.test(txt)) return false;
+
+        return LEGACY_BANNER_TITLE_RX.test(txt);
+    }
+
+    function silenceBannerBeforeInsert(node) {
+        if (!isTeacherRoute()) return;
+        if (!isBannerElementCandidate(node)) return;
+        harvestFromBanner(node);
+        node.setAttribute('data-cs98-hidden-banner', '1');
+        node.style.setProperty('display', 'none', 'important');
+        state.prePaintBlockedBanners++;
+    }
+
+    // Pasang gerbang ringan pada metode penyisipan DOM agar banner lama TIDAK PERNAH tergambar 1 frame pun
+    (function installPreInsertionBannerGate() {
+        const nativeInsertBefore = Node.prototype.insertBefore;
+        const nativeAppendChild = Node.prototype.appendChild;
+        const nativePrepend = Element.prototype.prepend;
+        const nativeInsertAdjEl = Element.prototype.insertAdjacentElement;
+        const nativeInsertAdjHtml = Element.prototype.insertAdjacentHTML;
+
+        Node.prototype.insertBefore = function cs98GateInsertBefore(newNode, refNode) {
+            try { silenceBannerBeforeInsert(newNode); } catch (e) {}
+            return nativeInsertBefore.call(this, newNode, refNode);
+        };
+
+        Node.prototype.appendChild = function cs98GateAppendChild(newNode) {
+            try { silenceBannerBeforeInsert(newNode); } catch (e) {}
+            return nativeAppendChild.call(this, newNode);
+        };
+
+        if (typeof nativePrepend === 'function') {
+            Element.prototype.prepend = function cs98GatePrepend(...nodes) {
+                try {
+                    for (let i = 0; i < nodes.length; i++) {
+                        if (nodes[i] && nodes[i].nodeType === 1) silenceBannerBeforeInsert(nodes[i]);
+                    }
+                } catch (e) {}
+                return nativePrepend.apply(this, nodes);
+            };
+        }
+
+        if (typeof nativeInsertAdjEl === 'function') {
+            Element.prototype.insertAdjacentElement = function cs98GateInsertAdjEl(pos, el) {
+                try { silenceBannerBeforeInsert(el); } catch (e) {}
+                return nativeInsertAdjEl.call(this, pos, el);
+            };
+        }
+
+        if (typeof nativeInsertAdjHtml === 'function') {
+            Element.prototype.insertAdjacentHTML = function cs98GateInsertAdjHtml(pos, html) {
+                try {
+                    if (
+                        isTeacherRoute() &&
+                        typeof html === 'string' &&
+                        html.length < 15000 &&
+                        LEGACY_BANNER_TITLE_RX.test(html) &&
+                        !DPL_MAIN_CONTENT_RX.test(html) &&
+                        !html.includes('data-cs98-hidden-banner')
+                    ) {
+                        html = html.replace(/<([a-z][a-z0-9-]*)\b/i, '<$1 data-cs98-hidden-banner="1"');
+                        state.prePaintBlockedBanners++;
+                    }
+                } catch (e) {}
+                return nativeInsertAdjHtml.call(this, pos, html);
+            };
+        }
+    })();
+
+    // =========================================================
+    // 2. CSS ANTI-GOYANG & PERISAI KHUSUS RUTE DPL
     // =========================================================
     function ensureStyles() {
         if (document.getElementById('cs98-clean-css')) return;
         const style = document.createElement('style');
         style.id = 'cs98-clean-css';
         style.textContent = `
-            [data-cs98-hidden-banner="1"] { display: none !important; }
-            [data-cs98-dup-cloud="1"]      { display: none !important; }
+            [data-cs98-hidden-banner="1"] {
+                display: none !important;
+                height: 0 !important;
+                margin: 0 !important;
+                padding: 0 !important;
+                overflow: hidden !important;
+            }
+            [data-cs98-dup-cloud="1"] { display: none !important; }
 
-            /* Kunci lebar kontainer scroll sidebar agar scrollbar muncul-hilang TIDAK menggeser teks! */
+            /* Perisai instan khusus halaman Penilaian DPL: blokir semua wadah banner asesmen sebelum paint */
+            body.cs98-route-dpl #cs98-autofill-bar,
+            body.cs98-route-dpl [id^="an73-entry"],
+            body.cs98-route-dpl [id^="an73-banner"],
+            body.cs98-route-dpl [class*="an73-entry-banner"],
+            body.cs98-route-dpl [class*="an73-studio-banner"],
+            body.cs98-route-dpl [id^="bk78-entry-banner"],
+            body.cs98-route-dpl [id^="pa74-entry-banner"] {
+                display: none !important;
+            }
+
+            /* Kunci lebar kontainer scroll sidebar agar scrollbar muncul-hilang TIDAK menggeser teks */
             [data-cs98-sb-scroll="1"] {
                 scrollbar-gutter: stable !important;
                 overflow-x: hidden !important;
             }
 
-            /* Kunci baris tunggal & anti-geser pada tombol bawaan "Penilaian Akademik" */
+            /* Kunci baris tunggal & netralkan loncatan gaya .active pada tombol induk "Penilaian Akademik" */
             [data-cs98-upgraded-trigger="1"] {
                 display: flex !important;
                 align-items: center !important;
@@ -206,7 +333,7 @@
                 transform: rotate(180deg);
             }
 
-            /* Sub-menu lipat halus berbasis CSS Grid (0fr <-> 1fr, anti lompat!) */
+            /* Sub-menu lipat halus berbasis CSS Grid (0fr <-> 1fr) */
             #cs98-penilaian-submenu {
                 display: grid;
                 grid-template-rows: 0fr;
@@ -253,13 +380,8 @@
                 box-sizing: border-box;
                 transform: none !important;
             }
-            .cs98-domain-btn:hover {
-                background: rgba(148, 163, 184, 0.13);
-            }
-            .cs98-domain-btn:active {
-                transform: none !important;
-            }
-            /* Jangan ubah font-weight saat aktif agar teks & badge tidak bergeser 1-2px */
+            .cs98-domain-btn:hover { background: rgba(148, 163, 184, 0.13); }
+            .cs98-domain-btn:active { transform: none !important; }
             .cs98-domain-btn.is-active {
                 font-weight: 600;
                 box-shadow: inset 2.5px 0 0 currentColor;
@@ -404,27 +526,16 @@
     }
 
     // =========================================================
-    // 2. EXACT-ROUTE REGISTRY & CACHE LENCANA PROGRES (< 1 ms)
+    // 3. EXACT-ROUTE REGISTRY & CACHE LENCANA PROGRES
     // =========================================================
-    function getHashPath() {
-        return (String(window.location.hash || '').replace(/^#/, '').split('?')[0] || '/')
-            .trim()
-            .replace(/\/+$/, '')
-            .toLowerCase() || '/';
-    }
-
     function todayISO() {
         const d = new Date();
         return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     }
 
-    function isTeacherRoute(p) {
-        return p.startsWith('/guru');
-    }
-
     function getExactActiveDomainId(pathStr) {
         const p = String(pathStr || getHashPath()).toLowerCase().replace(/\/+$/, '');
-        if (p.includes('penilaian-dpl') || /^\/guru\/(?:intrakurikuler\/)?dpl(?:\/|$)/.test(p)) return 'dpl';
+        if (isDplRoute(p)) return 'dpl';
         if (p === '/guru/kokurikuler' || p.startsWith('/guru/kokurikuler/')) return 'kokurikuler';
         if (p === '/guru/ekstrakurikuler' || p.startsWith('/guru/ekstrakurikuler/')) return 'ekstrakurikuler';
 
@@ -440,7 +551,7 @@
     }
 
     function isAcademicInputRoute(p) {
-        if (getExactActiveDomainId(p) === 'dpl') return false;
+        if (isDplRoute(p)) return false;
         return p === '/guru/intrakurikuler/penilaian' || p.startsWith('/guru/intrakurikuler/penilaian/');
     }
 
@@ -521,7 +632,7 @@
     }
 
     // =========================================================
-    // 3. AUTO-DISCOVERY RUTE DARI app.js & 3 MODUL STUDIO
+    // 4. AUTO-DISCOVERY RUTE DARI app.js & 3 MODUL STUDIO
     // =========================================================
     function findScriptUrlByHint(hint) {
         const scripts = Array.from(document.querySelectorAll('script[src]'));
@@ -651,9 +762,29 @@
         }
     }
 
+    function lockAppHeightBrieflyForDpl(preserveScroll = false) {
+        const appEl = document.getElementById('app');
+        if (!appEl) return;
+        const h = appEl.offsetHeight;
+        const prevY = window.scrollY || window.pageYOffset || 0;
+        if (h > 160) {
+            appEl.style.minHeight = h + 'px';
+            if (state.dplLockTimer) clearTimeout(state.dplLockTimer);
+            state.dplLockTimer = setTimeout(() => { appEl.style.minHeight = ''; }, 260);
+        }
+        if (preserveScroll && prevY > 0) {
+            requestAnimationFrame(() => {
+                window.scrollTo(0, prevY);
+                setTimeout(() => window.scrollTo(0, prevY), 60);
+            });
+        }
+    }
+
     function navigateDirectClean(route) {
         saveCurrentSidebarScroll();
         const clean = '/' + String(route || '').replace(/^#?\/+/, '').replace(/\/+$/, '');
+        // Aktifkan perisai CSS DPL SEBELUM navigasi dimulai agar 0 ms bebas banner!
+        syncDplBodyClass(isDplRoute(clean));
         if (getHashPath() === clean.toLowerCase()) return;
         if (typeof window.navigateTo === 'function') {
             window.navigateTo(clean);
@@ -674,6 +805,7 @@
             if (state.nativeAkademikExpr) {
                 try {
                     saveCurrentSidebarScroll();
+                    syncDplBodyClass(false);
                     (new Function(state.nativeAkademikExpr)).call(window);
                     return;
                 } catch (e) {}
@@ -724,7 +856,7 @@
     window.cs98OpenTool = openStudioToolDirect;
 
     // =========================================================
-    // 4. INTERSEPSI KLIK & UPGRADE IN-PLACE (ANTI GOYANG)
+    // 5. INTERSEPSI KLIK, LOCK DPL & UPGRADE IN-PLACE SIDEBAR
     // =========================================================
     function toggleNativePenilaianAccordion() {
         saveCurrentSidebarScroll();
@@ -732,7 +864,6 @@
         saveAccordionState(state.accordionOpen);
         state.userCollapsedOnRoute = state.accordionOpen ? '' : getHashPath();
 
-        // Izinkan animasi halus saat pengguna sengaja klik buka/tutup
         const sub = document.getElementById('cs98-penilaian-submenu');
         if (sub) sub.classList.remove('cs98-no-anim');
 
@@ -744,13 +875,18 @@
         }
     }
 
-    // Cegat pointerdown/mousedown & click di fase CAPTURE pada tombol induk agar handler lama tidak pernah terpancing!
     ['pointerdown', 'mousedown'].forEach(evtName => {
         document.addEventListener(evtName, (ev) => {
             const trig = ev.target && ev.target.closest && ev.target.closest('[data-cs98-upgraded-trigger="1"]');
-            if (!trig) return;
-            ev.stopPropagation();
-            ev.stopImmediatePropagation();
+            if (trig) {
+                ev.stopPropagation();
+                ev.stopImmediatePropagation();
+                return;
+            }
+            // Saat klik tombol predikat (Berkembang/Cakap/Mahir) di dalam halaman DPL -> kunci tinggi & scroll!
+            if (isDplRoute() && ev.target && ev.target.closest && ev.target.closest('#app button')) {
+                lockAppHeightBrieflyForDpl(true);
+            }
         }, true);
     });
 
@@ -916,8 +1052,11 @@
                     dot.style.background = activeDomain.color;
                 }
             }
-            if (!activeDomain && (trig.classList.contains('active') || trig.classList.contains('is-active'))) {
-                trig.classList.remove('active', 'is-active', 'selected');
+            // Lepas kelas .active bawaan pada tombol induk saat di luar akademik (terutama DPL!) atau saat sub-menu terbuka
+            if (state.accordionOpen || activeDomainId !== 'akademik') {
+                if (trig.classList.contains('active') || trig.classList.contains('is-active') || trig.classList.contains('selected')) {
+                    trig.classList.remove('active', 'is-active', 'selected');
+                }
             }
         }
 
@@ -982,7 +1121,6 @@
         if (!found) return;
         const { sidebar, mountHost } = found;
 
-        // Kunci ruang scrollbar di sidebar & simpan posisi scroll tiap kali digulir
         if (mountHost.getAttribute('data-cs98-sb-scroll') !== '1') {
             mountHost.setAttribute('data-cs98-sb-scroll', '1');
             mountHost.addEventListener('scroll', () => {
@@ -1028,10 +1166,10 @@
     }
 
     // =========================================================
-    // 5. PEMBERSIH BANNER LAMA, BREADCRUMB & PIL CLOUD GANDA
+    // 6. PEMBERSIH BANNER LAMA (TANPA SYARAT >= 2 TOMBOL!)
     // =========================================================
     function harvestFromBanner(banner) {
-        if (!banner) return;
+        if (!banner || !banner.querySelectorAll) return;
         banner.querySelectorAll('button, a').forEach(btn => {
             const txt = (btn.textContent || '').trim();
             const onclk = (btn.getAttribute('onclick') || '').trim();
@@ -1052,30 +1190,38 @@
         });
     }
 
-    function findLegacyAssessmentBanner() {
+    function findAllLegacyAssessmentBanners() {
         const appEl = document.getElementById('app');
-        if (!appEl) return null;
+        if (!appEl) return [];
 
+        const found = new Set();
         const candidates = appEl.querySelectorAll('h2, h3, h4, strong, div');
         for (const el of candidates) {
             if (el.closest('#rt95-terpadu-root, #cs98-autofill-bar, aside, nav')) continue;
             if (el.children.length > 3) continue;
             const txt = (el.textContent || '').trim();
-            if (!/analisis\s*butir\s*soal\s*&\s*studio\s*perangkat\s*asesmen/i.test(txt)) continue;
+            if (!LEGACY_BANNER_TITLE_RX.test(txt)) continue;
 
+            // Naik ke kartu pembungkus banner terkecil (TIDAK perlu menunggu >= 2 tombol!)
+            let bestCard = null;
             let cur = el.parentElement;
             let hops = 0;
             while (cur && cur !== appEl && cur !== document.body && hops < 6) {
                 if (cur.tagName === 'MAIN') break;
-                const btns = Array.from(cur.querySelectorAll('button, a'));
-                const matchedBtns = btns.filter(b => BANNER_BTN_RX.test(b.textContent || ''));
-                const hasMainContent = Boolean(cur.querySelector('table')) || /2\.5\s*penilaian\s*dpl/i.test(cur.textContent || '');
-                if (matchedBtns.length >= 2 && !hasMainContent) return cur;
+                const cTxt = cur.textContent || '';
+                const hasMainContent = Boolean(cur.querySelector('table')) || DPL_MAIN_CONTENT_RX.test(cTxt);
+                if (hasMainContent) break;
+                bestCard = cur;
+                // Berhenti di kartu paling luar sebelum wrapper utama halaman
+                if (cur.className && /\b(card|banner|panel|box|an73|bk78)\b/i.test(String(cur.className))) {
+                    break;
+                }
                 cur = cur.parentElement;
                 hops++;
             }
+            if (bestCard) found.add(bestCard);
         }
-        return null;
+        return Array.from(found);
     }
 
     function cleanupLegacyBannerAndMountAutofill() {
@@ -1086,33 +1232,36 @@
             return;
         }
 
-        const banner = findLegacyAssessmentBanner();
-        if (banner) {
+        const banners = findAllLegacyAssessmentBanners();
+        let primaryBanner = null;
+        banners.forEach(banner => {
             harvestFromBanner(banner);
+            if (!primaryBanner) primaryBanner = banner;
             if (banner.getAttribute('data-cs98-hidden-banner') !== '1') {
                 banner.setAttribute('data-cs98-hidden-banner', '1');
+                banner.style.setProperty('display', 'none', 'important');
                 state.hiddenBannerCount++;
             }
+        });
 
-            if (isAcademicInputRoute(p)) {
-                const autoBtn = Array.from(banner.querySelectorAll('button')).find(b => /isi\s*otomatis/i.test(b.textContent || ''));
-                if (autoBtn) {
-                    let bar = document.getElementById('cs98-autofill-bar');
-                    if (!bar) {
-                        bar = document.createElement('div');
-                        bar.id = 'cs98-autofill-bar';
-                        bar.className = 'no-print';
-                        bar.setAttribute('data-lm97-keep', '1');
-                        bar.innerHTML = `
-                            <span>✨ <strong>Sinkron Analisis Butir Soal:</strong> Ambil skor hasil analisis soal langsung ke kolom nilai ini.</span>
-                            <button type="button" id="cs98-autofill-trigger">⚡ Isi Otomatis ke Kolom Nilai</button>
-                        `;
-                        banner.insertAdjacentElement('afterend', bar);
-                    }
-                    const trigger = bar.querySelector('#cs98-autofill-trigger');
-                    if (trigger) trigger.onclick = () => autoBtn.click();
-                    return;
+        if (primaryBanner && isAcademicInputRoute(p)) {
+            const autoBtn = Array.from(primaryBanner.querySelectorAll('button')).find(b => /isi\s*otomatis/i.test(b.textContent || ''));
+            if (autoBtn) {
+                let bar = document.getElementById('cs98-autofill-bar');
+                if (!bar) {
+                    bar = document.createElement('div');
+                    bar.id = 'cs98-autofill-bar';
+                    bar.className = 'no-print';
+                    bar.setAttribute('data-lm97-keep', '1');
+                    bar.innerHTML = `
+                        <span>✨ <strong>Sinkron Analisis Butir Soal:</strong> Ambil skor hasil analisis soal langsung ke kolom nilai ini.</span>
+                        <button type="button" id="cs98-autofill-trigger">⚡ Isi Otomatis ke Kolom Nilai</button>
+                    `;
+                    primaryBanner.insertAdjacentElement('afterend', bar);
                 }
+                const trigger = bar.querySelector('#cs98-autofill-trigger');
+                if (trigger) trigger.onclick = () => autoBtn.click();
+                return;
             }
         }
 
@@ -1200,13 +1349,14 @@
     }
 
     // =========================================================
-    // 6. PRE-PAINT SYNCHRONOUS RUNNER (0 ms DELAY, ZERO WOBBLE!)
+    // 7. PRE-PAINT SYNCHRONOUS RUNNER & DIAGNOSTIK (cs98Inspect())
     // =========================================================
     function runCleanWorkspacePass(forceRefresh = false) {
         if (state.isApplying) return;
         state.isApplying = true;
         try {
             ensureStyles();
+            syncDplBodyClass();
             cleanupLegacyBannerAndMountAutofill();
             mountSidebarUpgrades(true, forceRefresh);
             fixDomainTopbarBreadcrumb();
@@ -1225,26 +1375,27 @@
                 : (state.resolvedDomainRoutes[d.id] || d.defaultRoute),
             aktifSekarang: getExactActiveDomainId(getHashPath()) === d.id ? 'YA' : '-'
         }));
-        console.log('=== DIAGNOSTIK TAHAP 98.4 (ZERO-WOBBLE SIDEBAR) ===');
+        console.log('=== DIAGNOSTIK TAHAP 98.5 (DPL ZERO-WOBBLE SHIELD) ===');
         console.table([{
-            versi: '98.4 (Pre-Paint Sync + Stable Gutter)',
-            tombolBawaanDitemukan: state.nativeTriggerFound ? 'YA' : 'TIDAK',
-            ruteAsliTombolBawaan: state.nativeAkademikRoute || state.nativeAkademikExpr || '(fallback app.js)',
-            statusLipatan: state.accordionOpen ? 'TERBUKA' : 'TERLIPAT',
-            scrollSidebarTersimpan: state.lastSidebarScrollTop
+            versi: '98.5 (Pre-Insertion Gate + DPL Shield)',
+            modeDplAktif: document.body.classList.contains('cs98-route-dpl') ? 'YA' : 'TIDAK',
+            bannerDicegatSebelumPaint: state.prePaintBlockedBanners,
+            bannerDisembunyikanPass: state.hiddenBannerCount,
+            tombolBawaanDitemukan: state.nativeTriggerFound ? 'YA' : 'TIDAK'
         }]);
         console.table(domainRows);
-        return { nativeTriggerFound: state.nativeTriggerFound, domainRows };
+        return { prePaintBlockedBanners: state.prePaintBlockedBanners, domainRows };
     };
 
     window.addEventListener('hashchange', () => {
         state.userCollapsedOnRoute = '';
-        // Jalankan langsung di microtask (sebelum paint) agar tidak ada frame kosong/goyang!
+        syncDplBodyClass();
         queueMicrotask(() => runCleanWorkspacePass(true));
     });
 
     window.addEventListener('DOMContentLoaded', () => {
         ensureStyles();
+        syncDplBodyClass();
         discoverAllTargets();
 
         const obs = new MutationObserver((mutations) => {
@@ -1262,7 +1413,6 @@
             );
             if (onlyOwn) return;
 
-            // Eksekusi LANGSUNG sebelum browser paint (0 ms delay -> bebas loncatan!)
             runCleanWorkspacePass(false);
         });
         obs.observe(document.body, { childList: true, subtree: true });
