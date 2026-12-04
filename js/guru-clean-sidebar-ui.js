@@ -1,98 +1,152 @@
 /* =========================================================
-   TAHAP 98: PEMBERSIH BANNER DUPLIKAT + ITEM STUDIO AI/PDF/
-   KISI-KISI DI SIDEBAR KIRI (js/guru-clean-sidebar-ui.js)
-   - NON-DESTRUKTIF: MEMPERTAHANKAN SEMUA FUNGSI MODUL ASESMEN
-   - TAMBAH 3 ITEM NATIVE DI SIDEBAR KIRI (EKOSISTEM ASESMEN & AI):
-     1) Buat Soal AI
-     2) Upload PDF Soal (AI)
-     3) Kisi-Kisi, KKTP & Remedial
-   - SEMBUNYIKAN BANNER 7 TOMBOL LAMA DI ATAS HALAMAN (ANTI BERANTAKAN)
-   - TAMPILKAN 1 PIL RINGKAS "ISI OTOMATIS" KHUSUS PENILAIAN AKADEMIK
-   - PERBAIKI BREADCRUMB PENILAIAN DPL & HILANGKAN PIL CLOUD GANDA
-   - KOMPATIBEL PENUH DENGAN DOM MORPHING TAHAP 97 (data-lm97-keep="1")
+   TAHAP 98.1: CLEAN BANNER + ISOLATED STUDIO SIDEBAR
+   (js/guru-clean-sidebar-ui.js)
+   - ZERO CLONENODE & ZERO SISIP TENGAH -> MENU BAWAAN AMAN 100%
+   - ZERO FALLBACK BOUNCE & ZERO PENDING HIJACK (ANTI BOLAK-BALIK!)
+   - AUTO-DISCOVER RUTE / FUNGSI PEMBUKA PERSIS DARI TIAP FILE:
+     * js/guru-ai-soal.js           -> ✨ Buat Soal AI
+     * js/guru-pdf-soal.js          -> 📄 Upload PDF Soal (AI)
+     * js/guru-perangkat-asesmen.js -> 📋 Kisi-Kisi, KKTP & Remedial
+   - SEMBUNYIKAN BANNER 7 TOMBOL + 1 PIL RINGKAS DI PENILAIAN AKADEMIK
+   - PERBAIKI BREADCRUMB PENILAIAN DPL & BERSIHKAN PIL CLOUD GANDA
    - DIAGNOSTIK CONSOLE: cs98Inspect()
    ========================================================= */
 
-(function initCleanSidebarAndBannerTahap98() {
+(function initCleanSidebarAndBannerTahap98_1() {
     if (window._cs98Initialized) return;
     window._cs98Initialized = true;
-
-    const HARVEST_STORAGE_KEY = 'cs98_harvested_triggers_v1';
 
     const SIDEBAR_TOOLS = [
         {
             id: 'ai-soal',
             icon: '✨',
             label: 'Buat Soal AI',
-            btnMatchRx: /buat\s*soal\s*ai/i,
-            winFnRx: /(?:^ai\d*|^as\d*|soalai).*(?:open|modal|studio|show|start|generator)|^open.*ai.*soal/i,
-            fallbackRoutes: ['/guru/bank-soal', '/guru/intrakurikuler/penilaian']
+            scriptHint: 'guru-ai-soal.js',
+            btnMatchRx: /buat\s*soal\s*ai/i
         },
         {
             id: 'pdf-soal',
             icon: '📄',
             label: 'Upload PDF Soal (AI)',
-            btnMatchRx: /upload\s*pdf\s*soal/i,
-            winFnRx: /(?:^pdf\d*|^ps\d*|pdfsoal).*(?:open|modal|upload|studio|show|start)|^open.*pdf.*soal/i,
-            fallbackRoutes: ['/guru/bank-soal', '/guru/intrakurikuler/penilaian']
+            scriptHint: 'guru-pdf-soal.js',
+            btnMatchRx: /upload\s*pdf\s*soal/i
         },
         {
             id: 'kisi-remedial',
             icon: '📋',
             label: 'Kisi-Kisi, KKTP & Remedial',
-            btnMatchRx: /kisi[\s-]*kisi.*kktp|kisi[\s-]*kisi.*remedial|perangkat\s*asesmen/i,
-            winFnRx: /(?:^pa\d*|^pr\d*|^rm\d*|^rr\d*|^kk\d*).*(?:open|modal|studio|show|kisi|remedial|perangkat)|^open.*(?:kisi|kktp|remedial|perangkat)/i,
-            fallbackRoutes: ['/guru/analisis-nilai', '/guru/intrakurikuler/penilaian']
+            scriptHint: 'guru-perangkat-asesmen.js',
+            btnMatchRx: /kisi[\s-]*kisi.*(?:kktp|remedial)|perangkat\s*asesmen/i
         }
     ];
+
+    const SHARED_HOST_ROUTES = new Set([
+        '/guru',
+        '/guru/dashboard',
+        '/guru/intrakurikuler',
+        '/guru/intrakurikuler/penilaian',
+        '/guru/intrakurikuler/penilaian-dpl',
+        '/guru/intrakurikuler/presensi',
+        '/guru/intrakurikuler/rpm',
+        '/guru/intrakurikuler/raport',
+        '/guru/intrakurikuler/data-kelas',
+        '/guru/bank-soal',
+        '/guru/analisis-nilai',
+        '/guru/rekap-penilaian',
+        '/guru/rekap-nilai',
+        '/guru/kokurikuler',
+        '/guru/ekstrakurikuler'
+    ]);
 
     const BANNER_BTN_RX = /rakit\s*dari\s*bank\s*soal|buat\s*soal\s*ai|upload\s*pdf\s*soal|analisis\s*nilai\s*&\s*bobot|kisi[\s-]*kisi.*kktp|brankas\s*rekap/i;
 
     const state = {
-        harvestedOnclick: {},
-        pendingToolId: '',
-        pendingSinceAt: 0,
+        discoveredTargets: {}, // toolId -> { type: 'route'|'expr'|'fn', route?, expr?, fnName?, source }
+        discoveryDone: false,
+        discoveryPromise: null,
         obsTimer: 0,
         hiddenBannerCount: 0,
-        sidebarInjected: false,
         cloudBadgeCleaned: false,
         breadcrumbFixed: false
     };
     window._cs98State = state;
 
-    // Muat trigger onclick yang pernah dipanen di sesi tab ini agar langsung aktif dari halaman mana pun
-    try {
-        const saved = sessionStorage.getItem(HARVEST_STORAGE_KEY);
-        if (saved && saved[0] === '{') {
-            state.harvestedOnclick = JSON.parse(saved) || {};
-        }
-    } catch (e) {}
-
-    function saveHarvested() {
-        try {
-            sessionStorage.setItem(HARVEST_STORAGE_KEY, JSON.stringify(state.harvestedOnclick));
-        } catch (e) {}
-    }
-
     // =========================================================
-    // 1. INJEKSI CSS PEMBERSIH (NON-DESTRUKTIF & ANTI-JITTER)
+    // 1. INJEKSI CSS (TERISOLASI TOTAL DARI MENU SIDEBAR BAWAAN)
     // =========================================================
     function ensureStyles() {
         if (document.getElementById('cs98-clean-css')) return;
         const style = document.createElement('style');
         style.id = 'cs98-clean-css';
         style.textContent = `
-            /* Sembunyikan banner 7 tombol lama tanpa menghapusnya dari DOM (fungsi tetap hidup!) */
             [data-cs98-hidden-banner="1"] {
                 display: none !important;
             }
-
-            /* Sembunyikan pil Cloud mengambang ganda di pojok bawah saat bar atas sudah punya lencana Cloud */
             [data-cs98-dup-cloud="1"] {
                 display: none !important;
             }
 
-            /* Pil ringkas khusus tombol "Isi Otomatis" di halaman Penilaian Akademik (bukan DPL) */
+            /* Blok terpisah di bagian bawah sidebar (tidak pernah menggeser menu bawaan!) */
+            #cs98-studio-section {
+                margin: 10px 8px 12px;
+                padding: 10px 6px 4px;
+                border-top: 1px dashed rgba(148, 163, 184, 0.35);
+            }
+            .cs98-studio-heading {
+                padding: 0 8px 6px;
+                font-size: 0.65rem;
+                font-weight: 800;
+                letter-spacing: 0.06em;
+                text-transform: uppercase;
+                opacity: 0.65;
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+            }
+            .cs98-studio-btn {
+                width: 100%;
+                display: flex;
+                align-items: center;
+                gap: 9px;
+                padding: 8px 10px;
+                margin: 2px 0;
+                border: 1px solid transparent;
+                border-radius: 10px;
+                background: transparent;
+                color: inherit;
+                font-family: inherit;
+                font-size: 0.81rem;
+                font-weight: 600;
+                text-align: left;
+                cursor: pointer;
+                transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+                box-sizing: border-box;
+            }
+            .cs98-studio-btn:hover {
+                background: rgba(59, 130, 246, 0.12);
+                border-color: rgba(59, 130, 246, 0.24);
+            }
+            .cs98-studio-btn.is-active {
+                background: rgba(37, 99, 235, 0.16);
+                border-color: rgba(37, 99, 235, 0.35);
+                font-weight: 800;
+            }
+            .cs98-studio-ico {
+                flex-shrink: 0;
+                width: 20px;
+                text-align: center;
+                font-size: 0.92rem;
+                line-height: 1;
+            }
+            .cs98-studio-lbl {
+                flex: 1;
+                min-width: 0;
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+            }
+
+            /* Pil ringkas khusus Penilaian Akademik (BUKAN Penilaian DPL) */
             #cs98-autofill-bar {
                 display: flex;
                 align-items: center;
@@ -116,35 +170,14 @@
                 font-size: 0.78rem;
                 font-weight: 800;
                 cursor: pointer;
-                transition: background 0.14s ease, border-color 0.14s ease;
             }
             #cs98-autofill-bar button:hover {
                 background: #dcfce7;
                 border-color: #4ade80;
             }
 
-            /* Gaya fallback rapi jika sidebar memakai tombol standar */
-            .cs98-sb-fallback-btn {
-                width: 100%;
-                display: flex;
-                align-items: center;
-                gap: 9px;
-                padding: 8px 12px;
-                margin: 2px 0;
-                border: none;
-                border-radius: 10px;
-                background: transparent;
-                color: inherit;
-                font-size: 0.82rem;
-                font-weight: 600;
-                text-align: left;
-                cursor: pointer;
-                transition: background 0.14s ease;
-            }
-            .cs98-sb-fallback-btn:hover {
-                background: rgba(59, 130, 246, 0.1);
-            }
             @media print {
+                #cs98-studio-section,
                 #cs98-autofill-bar { display: none !important; }
             }
         `;
@@ -152,7 +185,10 @@
     }
 
     function getHashPath() {
-        return (String(window.location.hash || '').replace(/^#/, '').split('?')[0] || '/').trim().toLowerCase();
+        return (String(window.location.hash || '').replace(/^#/, '').split('?')[0] || '/')
+            .trim()
+            .replace(/\/+$/, '')
+            .toLowerCase() || '/';
     }
 
     function isTeacherRoute(p) {
@@ -169,47 +205,120 @@
     }
 
     // =========================================================
-    // 2. PEMANEN TRIGGER & EKSEKUTOR 3 ALAT STUDIO DARI SIDEBAR
+    // 2. AUTO-DISCOVERY RUTE & FUNGSI PERSIS PER FILE MODUL
     // =========================================================
-    function harvestButtonsFromNode(container) {
-        if (!container) return;
-        const btns = container.querySelectorAll('button, a');
-        btns.forEach(btn => {
-            if (btn.hasAttribute('data-cs98-item')) return;
-            const txt = (btn.textContent || '').trim();
-            const onclk = (btn.getAttribute('onclick') || '').trim();
-            if (!txt) return;
-
-            SIDEBAR_TOOLS.forEach(tool => {
-                if (tool.btnMatchRx.test(txt) && onclk && state.harvestedOnclick[tool.id] !== onclk) {
-                    state.harvestedOnclick[tool.id] = onclk;
-                    saveHarvested();
-                }
-            });
-        });
-    }
-
-    function findLiveButtonForTool(tool) {
-        const allBtns = document.querySelectorAll('button, a');
-        for (const btn of allBtns) {
-            if (btn.hasAttribute('data-cs98-item') || btn.closest('#cs98-autofill-bar')) continue;
-            const txt = (btn.textContent || '').trim();
-            if (tool.btnMatchRx.test(txt)) return btn;
-        }
-        return null;
-    }
-
-    function findWindowFunctionForTool(tool) {
-        const excludeRx = /close|save|delete|remove|render|inspect|debug|init|state|handle|route|sync|pull|push/i;
-        try {
-            const keys = Object.keys(window);
-            for (const k of keys) {
-                if (typeof window[k] !== 'function') continue;
-                if (excludeRx.test(k)) continue;
-                if (tool.winFnRx.test(k)) return { name: k, fn: window[k] };
+    function findScriptUrlByHint(hint) {
+        const scripts = Array.from(document.querySelectorAll('script[src]'));
+        for (const s of scripts) {
+            const src = s.getAttribute('src') || '';
+            if (src.toLowerCase().includes(hint.toLowerCase())) {
+                try {
+                    return new URL(src, window.location.href).href;
+                } catch (e) {}
             }
-        } catch (e) {}
+        }
+        try {
+            return new URL('js/' + hint, window.location.href).href;
+        } catch (e) {
+            return '';
+        }
+    }
+
+    function extractTargetFromModuleCode(tool, code) {
+        if (!code) return null;
+
+        // 1. Cari rute khusus yang didefinisikan DI DALAM file modul ini (bukan rute umum shared!)
+        const routeRx = /['"`](#?\/guru\/[a-z0-9/_-]+)['"`]/gi;
+        const routeCounts = new Map();
+        let m;
+        while ((m = routeRx.exec(code)) !== null) {
+            const raw = m[1].replace(/^#/, '').replace(/\/+$/, '').toLowerCase();
+            if (!raw || raw.length < 7) continue;
+            if (SHARED_HOST_ROUTES.has(raw)) continue;
+            // Abaikan sub-rute yang hanya berupa prefix pendek
+            routeCounts.set(raw, (routeCounts.get(raw) || 0) + 1);
+        }
+
+        // Jika modul punya rute halaman tersendiri (misal /guru/perangkat-asesmen, /guru/ai-soal, /guru/pdf-soal)
+        if (routeCounts.size > 0) {
+            // Utamakan rute yang muncul paling sering / paling pendek (root rute modul)
+            const sorted = Array.from(routeCounts.entries()).sort((a, b) =>
+                (a[0].split('/').length - b[0].split('/').length) || (b[1] - a[1])
+            );
+            const bestRoute = sorted[0][0];
+            // Pastikan file juga menangani rute tersebut (bukan sekadar menyebut rute modul lain)
+            const handlesRoute = new RegExp(`(?:startsWith|===|==|includes|navigateTo)\\s*\\(?\\s*['"\`]#?${bestRoute.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i').test(code);
+            if (handlesRoute) {
+                return { type: 'route', route: bestRoute, source: `script-route:${tool.scriptHint}` };
+            }
+        }
+
+        // 2. Cari ekspresi onclick="window.xxx(...)" pada tombol banner yang ditulis di dalam file ini
+        const onclickRx = /onclick\s*=\s*["']([^"']{4,140})["']/gi;
+        while ((m = onclickRx.exec(code)) !== null) {
+            const expr = m[1].trim();
+            const ctxStart = Math.max(0, m.index - 160);
+            const ctxEnd = Math.min(code.length, m.index + m[0].length + 220);
+            const around = code.slice(ctxStart, ctxEnd);
+            if (!tool.btnMatchRx.test(around)) continue;
+
+            const navMatch = expr.match(/navigateTo\s*\(\s*['"`]([^'"`]+)['"`]\s*\)/i);
+            if (navMatch) {
+                return { type: 'route', route: navMatch[1].replace(/^#/, ''), source: `script-btn-route:${tool.scriptHint}` };
+            }
+            const fnMatch = expr.match(/(?:window\.)?([A-Za-z0-9_$]+)\s*\(/);
+            if (fnMatch && typeof window[fnMatch[1]] === 'function') {
+                return { type: 'expr', expr, fnName: fnMatch[1], source: `script-btn-onclick:${tool.scriptHint}` };
+            }
+        }
+
+        // 3. Cari deklarasi window.<fnName> = function (...) khusus milik file ini!
+        const winFnRx = /window\.([A-Za-z0-9_$]+)\s*=\s*(?:async\s+)?function\b/g;
+        const excludeRx = /close|hide|save|delete|remove|reset|submit|copy|print|export|download|toggle|select|filter|change|update|sync|inspect|debug|init|handleRoute|getAll|setAll|reconcile|parse|format|renderRow/i;
+        const candidates = [];
+        while ((m = winFnRx.exec(code)) !== null) {
+            const fnName = m[1];
+            if (typeof window[fnName] !== 'function') continue;
+            if (excludeRx.test(fnName)) continue;
+
+            let score = 0;
+            if (/open/i.test(fnName)) score += 10;
+            if (/studio|modal|wizard|workspace|panel|hub/i.test(fnName)) score += 6;
+            if (/show|start|launch/i.test(fnName)) score += 4;
+            if (/ai|pdf|kisi|kktp|remedial|perangkat/i.test(fnName)) score += 3;
+            if (score > 0) candidates.push({ fnName, score });
+        }
+        candidates.sort((a, b) => b.score - a.score);
+        if (candidates.length > 0) {
+            return { type: 'fn', fnName: candidates[0].fnName, source: `script-winfn:${tool.scriptHint}` };
+        }
+
         return null;
+    }
+
+    async function discoverAllToolTargets() {
+        if (state.discoveryDone) return state.discoveredTargets;
+        if (state.discoveryPromise) return state.discoveryPromise;
+
+        state.discoveryPromise = (async () => {
+            for (const tool of SIDEBAR_TOOLS) {
+                if (state.discoveredTargets[tool.id]) continue;
+                const url = findScriptUrlByHint(tool.scriptHint);
+                if (!url) continue;
+                try {
+                    const resp = await fetch(url, { cache: 'force-cache' });
+                    if (!resp.ok) continue;
+                    const code = await resp.text();
+                    const hit = extractTargetFromModuleCode(tool, code);
+                    if (hit) state.discoveredTargets[tool.id] = hit;
+                } catch (e) {}
+            }
+            state.discoveryDone = true;
+            updateStudioActiveStates();
+            return state.discoveredTargets;
+        })();
+
+        return state.discoveryPromise;
     }
 
     function getActiveClassIdHint() {
@@ -224,91 +333,114 @@
         return '';
     }
 
-    function executeToolNow(toolId, allowRouteFallback = true) {
+    function navigateDirectClean(route) {
+        const clean = '/' + String(route || '').replace(/^#?\/+/, '').replace(/\/+$/, '');
+        if (getHashPath() === clean.toLowerCase()) return;
+        if (typeof window.navigateTo === 'function') {
+            window.navigateTo(clean);
+        } else {
+            window.location.hash = '#' + clean;
+        }
+    }
+
+    async function openStudioToolDirect(toolId) {
         const tool = SIDEBAR_TOOLS.find(t => t.id === toolId);
-        if (!tool) return false;
+        if (!tool) return;
 
-        // 1. Prioritas 1: Klik langsung tombol asli di DOM (termasuk di banner tersembunyi)
-        const liveBtn = findLiveButtonForTool(tool);
-        if (liveBtn) {
-            harvestButtonsFromNode(liveBtn.parentElement);
-            liveBtn.click();
-            state.pendingToolId = '';
-            return true;
+        // Pastikan hasil pemindaian file modul sudah tersedia
+        if (!state.discoveredTargets[toolId]) {
+            await discoverAllToolTargets();
         }
 
-        // 2. Prioritas 2: Jalankan handler onclick yang sudah dipanen sebelumnya
-        const harvested = state.harvestedOnclick[tool.id];
-        if (harvested) {
-            try {
-                const runner = new Function(harvested);
-                runner.call(window);
-                state.pendingToolId = '';
-                return true;
-            } catch (err) {
-                console.warn('[Tahap 98 - Harvested Runner Fallback]', tool.id, err);
+        const target = state.discoveredTargets[toolId];
+
+        // 1. Jika punya rute halaman langsung -> langsung pindah 1 langkah (ZERO BOUNCE!)
+        if (target && target.type === 'route' && target.route) {
+            navigateDirectClean(target.route);
+            return;
+        }
+
+        // 2. Jika ada tombol asli persis di banner tersembunyi halaman aktif -> klik langsung tanpa pindah halaman
+        const hiddenBanner = document.querySelector('[data-cs98-hidden-banner="1"]');
+        if (hiddenBanner) {
+            const liveBtn = Array.from(hiddenBanner.querySelectorAll('button, a')).find(b =>
+                tool.btnMatchRx.test((b.textContent || '').trim())
+            );
+            if (liveBtn) {
+                liveBtn.click();
+                return;
             }
         }
 
-        // 3. Prioritas 3: Deteksi fungsi global modul di window
-        const winHit = findWindowFunctionForTool(tool);
-        if (winHit) {
+        // 3. Jalankan ekspresi/fungsi pembuka persis milik file modul ini (TIDAK PERNAH fungsi modul lain!)
+        if (target && target.type === 'expr' && target.expr) {
             try {
+                (new Function(target.expr)).call(window);
+                return;
+            } catch (err) {
+                console.warn('[Tahap 98.1 - Expr]', toolId, err);
+            }
+        }
+
+        if (target && target.type === 'fn' && typeof window[target.fnName] === 'function') {
+            try {
+                const fn = window[target.fnName];
                 const cid = getActiveClassIdHint();
-                if (winHit.fn.length >= 1 && cid) winHit.fn(cid);
-                else winHit.fn();
-                state.pendingToolId = '';
-                return true;
+                if (fn.length >= 1 && cid) fn(cid);
+                else fn();
+                return;
             } catch (err) {
-                console.warn('[Tahap 98 - Window Fn Fallback]', winHit.name, err);
+                console.warn('[Tahap 98.1 - Fn]', target.fnName, err);
             }
         }
 
-        // 4. Prioritas 4: Arahkan ke halaman yang memuat tombol studio, lalu buka otomatis begitu termuat
-        if (allowRouteFallback) {
-            state.pendingToolId = tool.id;
-            state.pendingSinceAt = Date.now();
-            const curP = getHashPath();
-            const nextRoute = tool.fallbackRoutes.find(r => !curP.startsWith(r)) || tool.fallbackRoutes[0];
-            if (typeof window.navigateTo === 'function') {
-                window.navigateTo(nextRoute);
-            } else {
-                window.location.hash = '#' + nextRoute;
-            }
-            return true;
-        }
-
-        return false;
-    }
-    window.cs98OpenTool = executeToolNow;
-
-    function processPendingToolOpen() {
-        if (!state.pendingToolId) return;
-        if ((Date.now() - state.pendingSinceAt) > 4500) {
-            state.pendingToolId = '';
-            return;
-        }
-        const tool = SIDEBAR_TOOLS.find(t => t.id === state.pendingToolId);
-        if (!tool) {
-            state.pendingToolId = '';
-            return;
-        }
-        const liveBtn = findLiveButtonForTool(tool);
-        if (liveBtn) {
-            harvestButtonsFromNode(liveBtn.parentElement);
-            state.pendingToolId = '';
-            setTimeout(() => liveBtn.click(), 60);
+        if (typeof window.showToast === 'function') {
+            window.showToast(`Buka menu Bank Soal atau Analisis Nilai untuk menggunakan "${tool.label}".`, 'info');
         }
     }
+    window.cs98OpenTool = openStudioToolDirect;
 
     // =========================================================
-    // 3. SEMBUNYIKAN BANNER 7 TOMBOL LAMA & TOMBOL RINGKAS AKADEMIK
+    // 3. PEMBERSIH BANNER LAMA + PIL RINGKAS PENILAIAN AKADEMIK
     // =========================================================
+    function harvestFromBanner(banner) {
+        if (!banner) return;
+        const btns = banner.querySelectorAll('button, a');
+        btns.forEach(btn => {
+            const txt = (btn.textContent || '').trim();
+            const onclk = (btn.getAttribute('onclick') || '').trim();
+            if (!txt || !onclk) return;
+
+            SIDEBAR_TOOLS.forEach(tool => {
+                if (state.discoveredTargets[tool.id]) return;
+                if (!tool.btnMatchRx.test(txt)) return;
+
+                const navMatch = onclk.match(/navigateTo\s*\(\s*['"`]([^'"`]+)['"`]\s*\)/i);
+                if (navMatch) {
+                    state.discoveredTargets[tool.id] = {
+                        type: 'route',
+                        route: navMatch[1].replace(/^#/, ''),
+                        source: 'banner-onclick-route'
+                    };
+                } else {
+                    const fnMatch = onclk.match(/(?:window\.)?([A-Za-z0-9_$]+)\s*\(/);
+                    if (fnMatch && typeof window[fnMatch[1]] === 'function') {
+                        state.discoveredTargets[tool.id] = {
+                            type: 'expr',
+                            expr: onclk,
+                            fnName: fnMatch[1],
+                            source: 'banner-onclick-expr'
+                        };
+                    }
+                }
+            });
+        });
+    }
+
     function findLegacyAssessmentBanner() {
         const appEl = document.getElementById('app');
         if (!appEl) return null;
 
-        // Cari teks judul khas banner lama: "Analisis Butir Soal & Studio Perangkat Asesmen"
         const candidates = appEl.querySelectorAll('h2, h3, h4, strong, div');
         for (const el of candidates) {
             if (el.closest('#rt95-terpadu-root, #cs98-autofill-bar, aside, nav')) continue;
@@ -316,7 +448,6 @@
             const txt = (el.textContent || '').trim();
             if (!/analisis\s*butir\s*soal\s*&\s*studio\s*perangkat\s*asesmen/i.test(txt)) continue;
 
-            // Naik ke kontainer kartu banner terkecil yang memuat judul + tombol-tombolnya
             let cur = el.parentElement;
             let hops = 0;
             while (cur && cur !== appEl && cur !== document.body && hops < 6) {
@@ -345,13 +476,12 @@
 
         const banner = findLegacyAssessmentBanner();
         if (banner) {
-            harvestButtonsFromNode(banner);
+            harvestFromBanner(banner);
             if (banner.getAttribute('data-cs98-hidden-banner') !== '1') {
                 banner.setAttribute('data-cs98-hidden-banner', '1');
                 state.hiddenBannerCount++;
             }
 
-            // Khusus Penilaian Akademik (BUKAN Penilaian DPL): tampilkan 1 pil ringkas untuk "Isi Otomatis"
             if (isAcademicGradingRoute(p)) {
                 const autoBtn = Array.from(banner.querySelectorAll('button')).find(b =>
                     /isi\s*otomatis/i.test(b.textContent || '')
@@ -370,9 +500,7 @@
                         banner.insertAdjacentElement('afterend', bar);
                     }
                     const trigger = bar.querySelector('#cs98-autofill-trigger');
-                    if (trigger) {
-                        trigger.onclick = () => autoBtn.click();
-                    }
+                    if (trigger) trigger.onclick = () => autoBtn.click();
                     return;
                 }
             }
@@ -384,97 +512,86 @@
     }
 
     // =========================================================
-    // 4. TAMBAH 3 ITEM NATIVE KE SIDEBAR KIRI (EKOSISTEM ASESMEN)
+    // 4. PASANG BLOK TERISOLASI DI BAGIAN BAWAH SIDEBAR KIRI
     // =========================================================
-    function findSidebarAnchorItem() {
-        const sidebars = Array.from(document.querySelectorAll('aside, nav, [id*="sidebar" i], [class*="sidebar" i], [id*="gp79" i]'));
-        const anchorRx = /^(?:[^\w]*)(bank\s*soal|analisis\s*nilai|rekap\s*penilaian)/i;
-
-        for (const sb of sidebars) {
+    function findLeftSidebarHost() {
+        const candidates = Array.from(document.querySelectorAll('aside, [id*="sidebar" i], [class*="sidebar" i]'));
+        for (const sb of candidates) {
             if (sb.closest('#app main, .modal-box, #sb92-portal-overlay')) continue;
-            const rect = sb.getBoundingClientRect();
-            // Pastikan benar-benar panel vertikal di sisi kiri (bukan topbar horizontal)
-            if (rect.width === 0 || rect.height < 180 || rect.left > 120) continue;
+            const r = sb.getBoundingClientRect();
+            if (r.width < 48 || r.width > 360 || r.height < 200 || r.left > 100) continue;
+            // Pastikan memang sidebar navigasi guru
+            const navText = sb.textContent || '';
+            if (!/dashboard|bank\s*soal|analisis\s*nilai|penilaian|data\s*kelas/i.test(navText)) continue;
 
-            const items = Array.from(sb.querySelectorAll('button, a')).filter(el => !el.hasAttribute('data-cs98-item'));
-            // Utamakan tepat di bawah "Bank Soal" atau "Analisis Nilai"
-            let anchor = items.find(el => /bank\s*soal/i.test((el.textContent || '').trim()));
-            if (!anchor) anchor = items.find(el => /analisis\s*nilai/i.test((el.textContent || '').trim()));
-            if (!anchor) anchor = items.find(el => anchorRx.test((el.textContent || '').trim()));
-
-            if (anchor && anchor.parentElement) {
-                return { sidebar: sb, container: anchor.parentElement, anchor };
-            }
+            // Cari area body/nav scroll di dalam sidebar (bukan footer profil/logout)
+            const navBody =
+                sb.querySelector('nav, [class*="nav-list" i], [class*="menu" i], [class*="scroll" i]') ||
+                sb;
+            return { sidebar: sb, mountHost: navBody };
         }
         return null;
     }
 
-    function createClonedSidebarButton(anchor, tool) {
-        const btn = anchor.cloneNode(true);
-        btn.removeAttribute('id');
-        btn.removeAttribute('href');
-        btn.removeAttribute('onclick');
-        btn.setAttribute('data-cs98-item', tool.id);
-        btn.setAttribute('data-lm97-keep', '1');
-        btn.setAttribute('title', tool.label);
-        if (btn.tagName === 'BUTTON') btn.setAttribute('type', 'button');
-
-        // Hapus kelas status aktif agar tidak menyala biru bersamaan dengan halaman aktif
-        btn.classList.remove('active', 'is-active', 'selected', 'current');
-        btn.removeAttribute('aria-current');
-
-        // Cari anak span/elemen untuk ikon & teks agar kompatibel saat sidebar diciutkan!
-        const childEls = Array.from(btn.children).filter(el => el.tagName !== 'SCRIPT' && el.tagName !== 'STYLE');
-        if (childEls.length >= 2) {
-            // Span 1 = ikon, Span 2 = teks label, hapus span badge ke-3 bila ada
-            childEls[0].textContent = tool.icon;
-            childEls[1].textContent = tool.label;
-            for (let i = 2; i < childEls.length; i++) {
-                childEls[i].remove();
-            }
-        } else {
-            btn.textContent = `${tool.icon} ${tool.label}`;
-            if (!btn.className) btn.className = 'cs98-sb-fallback-btn';
-        }
-
-        btn.addEventListener('click', (ev) => {
-            ev.preventDefault();
-            ev.stopPropagation();
-            executeToolNow(tool.id, true);
+    function updateStudioActiveStates() {
+        const curP = getHashPath();
+        document.querySelectorAll('#cs98-studio-section .cs98-studio-btn').forEach(btn => {
+            const tid = btn.getAttribute('data-cs98-tool');
+            const target = state.discoveredTargets[tid];
+            const isActive = Boolean(target && target.type === 'route' && target.route && curP.startsWith(target.route.toLowerCase()));
+            btn.classList.toggle('is-active', isActive);
         });
-
-        return btn;
     }
 
-    function injectStudioItemsIntoLeftSidebar() {
+    function mountIsolatedStudioSectionInSidebar() {
         const p = getHashPath();
-        if (!isTeacherRoute(p)) return;
+        if (!isTeacherRoute(p)) {
+            const oldSec = document.getElementById('cs98-studio-section');
+            if (oldSec) oldSec.remove();
+            return;
+        }
 
-        const found = findSidebarAnchorItem();
+        // Hapus sisa tombol lama Tahap 98.0 bila sempat ada di DOM
+        document.querySelectorAll('[data-cs98-item]').forEach(el => el.remove());
+
+        const found = findLeftSidebarHost();
         if (!found) return;
 
-        const { container, anchor } = found;
-        let insertAfter = anchor;
+        const { mountHost } = found;
+        let sec = document.getElementById('cs98-studio-section');
+        if (!sec) {
+            sec = document.createElement('div');
+            sec.id = 'cs98-studio-section';
+            sec.className = 'no-print';
+            sec.setAttribute('data-lm97-keep', '1');
 
-        SIDEBAR_TOOLS.forEach(tool => {
-            let existing = container.querySelector(`[data-cs98-item="${tool.id}"]`);
-            if (!existing) {
-                // Pastikan tidak duplikat jika sidebar bawaan sudah punya teks persis sama
-                const dupNative = Array.from(container.querySelectorAll('button, a')).find(el =>
-                    !el.hasAttribute('data-cs98-item') && tool.btnMatchRx.test((el.textContent || '').trim())
-                );
-                if (dupNative) return;
+            const heading = document.createElement('div');
+            heading.className = 'cs98-studio-heading';
+            heading.textContent = 'Studio Perangkat & AI';
+            sec.appendChild(heading);
 
-                existing = createClonedSidebarButton(anchor, tool);
-                if (insertAfter.nextSibling) {
-                    container.insertBefore(existing, insertAfter.nextSibling);
-                } else {
-                    container.appendChild(existing);
-                }
-                state.sidebarInjected = true;
-            }
-            insertAfter = existing;
-        });
+            SIDEBAR_TOOLS.forEach(tool => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'cs98-studio-btn';
+                btn.setAttribute('data-cs98-tool', tool.id);
+                btn.title = tool.label;
+                btn.innerHTML = `<span class="cs98-studio-ico">${tool.icon}</span><span class="cs98-studio-lbl">${tool.label}</span>`;
+                btn.addEventListener('click', (ev) => {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    openStudioToolDirect(tool.id);
+                });
+                sec.appendChild(btn);
+            });
+
+            // Tempel DI PALING AKHIR agar tidak pernah menggeser urutan menu bawaan di atasnya!
+            mountHost.appendChild(sec);
+        } else if (sec.parentElement !== mountHost) {
+            mountHost.appendChild(sec);
+        }
+
+        updateStudioActiveStates();
     }
 
     // =========================================================
@@ -492,7 +609,6 @@
 
             const txt = (el.textContent || '').trim();
             if (/ekosistem\s*asesmen/i.test(txt) && /penilaian\s*akademik/i.test(txt) && txt.length < 90) {
-                // Ganti pada leaf-node agar struktur styling pembatas tetap terjaga
                 const leaves = Array.from(el.querySelectorAll('*')).filter(ch => ch.children.length === 0);
                 let patched = false;
                 leaves.forEach(lf => {
@@ -524,7 +640,6 @@
             return;
         }
 
-        // Cek apakah bar atas sudah memiliki lencana Cloud (di 90px teratas layar)
         let hasTopbarCloud = false;
         const headerBtns = document.querySelectorAll('header *, [class*="topbar" i] *, [id*="gp79" i] *');
         for (const el of headerBtns) {
@@ -537,7 +652,6 @@
         }
         if (!hasTopbarCloud) return;
 
-        // Sembunyikan pil Cloud mengambang ganda di pojok kanan bawah
         const vh = window.innerHeight || 800;
         const vw = window.innerWidth || 1200;
         const candidates = document.querySelectorAll('body > div, body > button, body > span, [id*="cloud" i], [class*="cloud" i]');
@@ -558,15 +672,14 @@
     }
 
     // =========================================================
-    // 6. KOORDINATOR RUNNER & DIAGNOSTIK (cs98Inspect())
+    // 6. KOORDINATOR & DIAGNOSTIK CONSOLE (Ketik: cs98Inspect())
     // =========================================================
     function runCleanWorkspacePass() {
         ensureStyles();
         cleanupLegacyBannerAndMountAutofill();
-        injectStudioItemsIntoLeftSidebar();
+        mountIsolatedStudioSectionInSidebar();
         fixPenilaianDplBreadcrumb();
         hideDuplicateFloatingCloudBadge();
-        processPendingToolOpen();
     }
 
     function schedulePass(delay = 70) {
@@ -574,29 +687,34 @@
         state.obsTimer = setTimeout(runCleanWorkspacePass, delay);
     }
 
-    window.cs98Inspect = function () {
-        const info = {
-            versi: 'Tahap 98 (Clean Banner + Sidebar Studio)',
-            ruteAktif: getHashPath(),
-            itemSidebarTerpasang: document.querySelectorAll('[data-cs98-item]').length,
-            bannerLamaDisembunyikan: state.hiddenBannerCount,
-            triggerDipanen: Object.keys(state.harvestedOnclick).join(', ') || '(akan otomatis dipanen/deteksi)',
-            breadcrumbDplDiperbaiki: state.breadcrumbFixed,
-            pilCloudGandaDibersihkan: state.cloudBadgeCleaned
-        };
-        console.table([info]);
-        return info;
+    window.cs98Inspect = async function () {
+        await discoverAllToolTargets();
+        const rows = SIDEBAR_TOOLS.map(t => {
+            const tgt = state.discoveredTargets[t.id];
+            return {
+                menu: t.label,
+                fileModul: t.scriptHint,
+                tipeTarget: tgt?.type || '(belum ditemukan)',
+                targetAktual: tgt?.route || tgt?.fnName || tgt?.expr || '-',
+                sumberDeteksi: tgt?.source || '-'
+            };
+        });
+        console.log('=== DIAGNOSTIK TAHAP 98.1 (ISOLATED STUDIO SIDEBAR) ===');
+        console.table(rows);
+        return rows;
     };
 
-    window.addEventListener('hashchange', () => schedulePass(80));
+    window.addEventListener('hashchange', () => schedulePass(70));
 
     window.addEventListener('DOMContentLoaded', () => {
         ensureStyles();
+        discoverAllToolTargets();
+
         const obs = new MutationObserver((mutations) => {
             const p = getHashPath();
             if (!p.startsWith('/guru') && !p.startsWith('/admin') && !p.startsWith('/kepsek')) return;
             const onlyOwn = mutations.every(m =>
-                m.target && m.target.closest && (m.target.closest('#cs98-autofill-bar') || m.target.closest('[data-cs98-item]'))
+                m.target && m.target.closest && (m.target.closest('#cs98-autofill-bar') || m.target.closest('#cs98-studio-section'))
             );
             if (onlyOwn) return;
             schedulePass(80);
@@ -607,5 +725,8 @@
         setTimeout(runCleanWorkspacePass, 550);
     });
 
-    window.addEventListener('load', () => schedulePass(100));
+    window.addEventListener('load', () => {
+        discoverAllToolTargets();
+        schedulePass(100);
+    });
 })();
