@@ -1,18 +1,14 @@
 /* =========================================================
-   TAHAP 97: LIVE AUTO-UPDATE BERBASIS DOM MORPHING &
+   TAHAP 97.1: ROUTE-SAFE LIVE AUTO-UPDATE (DOM MORPHING) &
    CLICK-SAFE STABILIZER (js/live-morph-stabilizer.js)
-   - ZERO UI/UX CHANGE: TIDAK MENGUBAH FUNGSI & TAMPILAN
-   - SURGICAL DOM MORPHING UNTUK #app, #sb92-portal-overlay,
-     #rt95-terpadu-root & #rt95-analisis-toggle-wrap
-   - PRESERVASI MODUL PELENGKAP (TAHAP 90, 91, 92, 93, 95, 96)
+   - FIX NAVIGASI SIDEBAR: PINDAH RUTE SELALU RENDER PENUH BERSIH
+   - DOM MORPHING HANYA AKTIF PADA PEMBARUAN LATAR DI RUTE SAMA
+   - LINDUNGI SIDEBAR, TOPBAR & MODUL PELENGKAP (TAHAP 90–98)
    - CLICK-SAFE LIVE QUEUE: TAHAN ~1,2 DTK SAAT KURSOR/SENTUH AKTIF
-     LALU TERAPKAN OTOMATIS BEGITU DIAM (LIVE AUTO-UPDATE)
-   - LOGIN DOM FREEZE: ANTI KEDIP KARTU LOGIN SAAT AUTO-PULL CLOUD
-   - ANTI DUPLIKAT LISTENER PADA ELEMEN YANG DIPERTAHANKAN
-   - DIAGNOSTIK 1-BARIS DI CONSOLE: lm97Inspect()
+   - DIAGNOSTIK CONSOLE: lm97Inspect()
    ========================================================= */
 
-(function initLiveMorphStabilizerTahap97() {
+(function initLiveMorphStabilizerTahap97_1() {
     if (window._lm97Initialized) return;
     window._lm97Initialized = true;
 
@@ -29,7 +25,9 @@
         'rt95-analisis-toggle-wrap',
         'sl91-teacher-cloud-bar',
         'ac90-console-deck',
-        'sph85-bar-root'
+        'sph85-bar-root',
+        'cs98-studio-section',
+        'cs98-autofill-bar'
     ]);
 
     const SEMANTIC_MATCH_CLASSES = [
@@ -50,7 +48,7 @@
     ];
 
     const state = {
-        lastAppRoute: '',
+        lastRenderedRoute: '',
         lastPointerMoveAt: 0,
         lastScrollAt: 0,
         lastUserClickAt: 0,
@@ -66,6 +64,7 @@
         studentPollWrapped: false,
         stats: {
             morphApplied: 0,
+            fullRouteRenders: 0,
             identicalWipesSkipped: 0,
             loginFlickersBlocked: 0,
             clickSafeQueued: 0,
@@ -77,7 +76,7 @@
     window._lm97State = state;
 
     const lastHtmlByEl = new WeakMap();
-    const appListenerRegistry = new WeakMap(); // Element -> Map<type, Array<{fn, opts, capture, epoch}>>
+    const appListenerRegistry = new WeakMap();
 
     const innerHtmlDesc = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
     const nativeInnerHtmlGet = innerHtmlDesc?.get || null;
@@ -86,7 +85,7 @@
     const nativeRemoveEventListener = EventTarget.prototype.removeEventListener;
 
     // =========================================================
-    // 1. CSS STABILITAS LAYOUT (TANPA MENGUBAH DESAIN)
+    // 1. CSS STABILITAS LAYOUT
     // =========================================================
     function ensureStabilizerStyles() {
         if (document.getElementById('lm97-morph-css')) return;
@@ -102,7 +101,6 @@
             #rt95-terpadu-root {
                 overflow-anchor: auto;
             }
-            /* Kunci baris & lebar tombol aksi di topbar Portal Siswa agar tidak turun 2 baris di HP */
             #sb92-portal-overlay .ks-setor-topbar button {
                 white-space: nowrap;
             }
@@ -110,7 +108,6 @@
                 min-width: 126px;
                 text-align: center;
             }
-            /* Indikator mikro tenang (hanya muncul bila antrean menunggu > 2,5 dtk saat sedang mengetik/modal) */
             #lm97-sync-hint {
                 position: fixed;
                 right: 16px;
@@ -147,7 +144,10 @@
     }
 
     function getHashPath() {
-        return (String(window.location.hash || '').replace(/^#/, '').split('?')[0] || '/').trim().toLowerCase();
+        return (String(window.location.hash || '').replace(/^#/, '').split('?')[0] || '/')
+            .trim()
+            .replace(/\/+$/, '')
+            .toLowerCase() || '/';
     }
 
     function isLoginRoute(p) {
@@ -208,42 +208,50 @@
         if (el) el.classList.add('visible');
     }
 
-    document.addEventListener('pointermove', (ev) => {
+    function cancelQueuedBgUpdate() {
+        state.queuedBgRouteUpdate = false;
+        if (state.idleCheckTimer) {
+            clearInterval(state.idleCheckTimer);
+            state.idleCheckTimer = 0;
+        }
+        updateQuietHint(false);
+    }
+
+    window.addEventListener('pointermove', (ev) => {
         state.lastPointerMoveAt = Date.now();
         state.hoveringInteractive = isInteractiveEl(ev.target);
     }, { capture: true, passive: true });
 
-    document.addEventListener('pointerdown', (ev) => {
+    window.addEventListener('pointerdown', (ev) => {
         state.pointerDown = true;
         state.lastUserClickAt = Date.now();
         state.lastPointerMoveAt = Date.now();
         state.hoveringInteractive = isInteractiveEl(ev.target);
+        // Jika mengklik tombol sidebar/navigasi, langsung batalkan antrean pembaruan halaman sebelumnya
+        if (ev.target && ev.target.closest && ev.target.closest('aside, nav, [id*="sidebar" i], [class*="sidebar" i], [id*="gp79" i]')) {
+            cancelQueuedBgUpdate();
+        }
     }, { capture: true, passive: true });
 
-    document.addEventListener('pointerup', () => {
-        state.pointerDown = false;
-    }, { capture: true, passive: true });
+    window.addEventListener('pointerup', () => { state.pointerDown = false; }, { capture: true, passive: true });
+    window.addEventListener('pointercancel', () => { state.pointerDown = false; }, { capture: true, passive: true });
 
-    document.addEventListener('pointercancel', () => {
-        state.pointerDown = false;
-    }, { capture: true, passive: true });
-
-    document.addEventListener('touchstart', () => {
+    window.addEventListener('touchstart', () => {
         state.pointerDown = true;
         state.lastUserClickAt = Date.now();
         state.lastPointerMoveAt = Date.now();
     }, { capture: true, passive: true });
 
-    document.addEventListener('touchend', () => {
+    window.addEventListener('touchend', () => {
         state.pointerDown = false;
         state.lastPointerMoveAt = Date.now();
     }, { capture: true, passive: true });
 
-    document.addEventListener('click', () => {
+    window.addEventListener('click', () => {
         state.lastUserClickAt = Date.now();
     }, { capture: true, passive: true });
 
-    document.addEventListener('keydown', () => {
+    window.addEventListener('keydown', () => {
         state.lastPointerMoveAt = Date.now();
     }, { capture: true, passive: true });
 
@@ -258,7 +266,9 @@
         if (!node || node.nodeType !== 1) return false;
         const app = document.getElementById('app');
         if (!app || !app.contains(node)) return false;
-        if (node.closest('#rt95-terpadu-root, #rt95-analisis-toggle-wrap, #saas96-hero-pane')) return false;
+        if (node.closest('#rt95-terpadu-root, #rt95-analisis-toggle-wrap, #saas96-hero-pane, aside, [id*="gp79" i], [class*="sidebar" i]')) {
+            return false;
+        }
         return true;
     }
 
@@ -277,7 +287,6 @@
                     byType.set(type, list);
                 }
 
-                // Saat live morph berjalan (epoch baru), lepas listener lama dari epoch sebelumnya agar tidak dobel!
                 if (state.inLiveBgRouteUpdate && list.length > 0) {
                     const remaining = [];
                     for (const rec of list) {
@@ -298,19 +307,20 @@
     };
 
     // =========================================================
-    // 4. MESIN SURGICAL DOM MORPHING (PRESERVASI MODUL & SCROLL)
+    // 4. MESIN SURGICAL DOM MORPHING
     // =========================================================
     function isProtectedAuxNode(node, parentEl) {
         if (!node || node.nodeType !== 1) return false;
         const id = String(node.id || '');
         const cls = String(node.className || '');
+        const tag = node.tagName;
 
+        if (tag === 'ASIDE') return true;
         if (id && PROTECTED_AUX_IDS.has(id)) return true;
         if (node.getAttribute('data-lm97-keep') === '1') return true;
-        if (/^(spl93|sr84|sl91|ac90|rt95|saas96)[-_]/i.test(id)) return true;
-        if (/\b(spl93|sr84|sl91|ac90)[-_]/i.test(cls)) return true;
+        if (/^(spl93|sr84|sl91|ac90|rt95|saas96|cs98|gp79)[-_]/i.test(id)) return true;
+        if (/\b(spl93|sr84|sl91|ac90|cs98|gp79)[-_]/i.test(cls)) return true;
 
-        // Di dalam Portal Siswa (#sb92-portal-overlay main), pertahankan semua panel tambahan (Tahap 93 Jadwal/Presensi/Ekskul)
         if (parentEl && parentEl.tagName === 'MAIN' && parentEl.closest && parentEl.closest('#sb92-portal-overlay')) {
             if (!cls.includes('sb92-top-alert') && !cls.includes('sb92-welcome-card') && !cls.includes('sph85-dash-panel')) {
                 return true;
@@ -337,12 +347,7 @@
     function isFocusedFormControl(el) {
         const ae = document.activeElement;
         if (!ae || ae === document.body) return false;
-        if (el === ae) return true;
-        if (el.nodeType === 1 && el.contains(ae)) {
-            const t = (ae.tagName || '').toUpperCase();
-            if (t === 'INPUT' || t === 'TEXTAREA' || t === 'SELECT') return false; // biarkan kontainer lanjut, lindungi elemen inputnya saja
-        }
-        return false;
+        return el === ae;
     }
 
     function syncAttributes(oldEl, newEl) {
@@ -350,27 +355,20 @@
         const newAttrs = newEl.attributes;
         const keepFocusState = (oldEl === document.activeElement);
 
-        // Hapus atribut yang tidak ada lagi di node baru (kecuali penanda runtime data-saas96 / data-rt95 / data-sl91)
         for (let i = oldAttrs.length - 1; i >= 0; i--) {
             const name = oldAttrs[i].name;
-            if (name.startsWith('data-saas96-') || name.startsWith('data-rt95-') || name.startsWith('data-sl91-') || name.startsWith('data-lm97-')) {
+            if (name.startsWith('data-saas96-') || name.startsWith('data-rt95-') || name.startsWith('data-sl91-') || name.startsWith('data-lm97-') || name.startsWith('data-cs98-')) {
                 continue;
             }
-            if (!newEl.hasAttribute(name)) {
-                oldEl.removeAttribute(name);
-            }
+            if (!newEl.hasAttribute(name)) oldEl.removeAttribute(name);
         }
 
-        // Tambah / perbarui atribut yang berubah
         for (let i = 0; i < newAttrs.length; i++) {
             const { name, value } = newAttrs[i];
             if (keepFocusState && (name === 'value' || name === 'checked' || name === 'selected')) continue;
-            if (oldEl.getAttribute(name) !== value) {
-                oldEl.setAttribute(name, value);
-            }
+            if (oldEl.getAttribute(name) !== value) oldEl.setAttribute(name, value);
         }
 
-        // Sinkron properti form hanya jika elemen TIDAK sedang diketik
         const tag = oldEl.tagName;
         if (!keepFocusState) {
             if (tag === 'INPUT' || tag === 'TEXTAREA') {
@@ -390,39 +388,26 @@
             oldNode.replaceWith(newNode.cloneNode(true));
             return;
         }
-
         if (oldNode.nodeType === 3 || oldNode.nodeType === 8) {
-            if (oldNode.nodeValue !== newNode.nodeValue) {
-                oldNode.nodeValue = newNode.nodeValue;
-            }
+            if (oldNode.nodeValue !== newNode.nodeValue) oldNode.nodeValue = newNode.nodeValue;
             return;
         }
-
         if (oldNode.nodeType !== 1) return;
 
-        // Jangan morph tag berbeda atau elemen SVG lintas namespace
         if (oldNode.tagName !== newNode.tagName) {
             oldNode.replaceWith(newNode.cloneNode(true));
             return;
         }
         if (oldNode.tagName === 'SCRIPT') return;
         if (oldNode.tagName.toLowerCase() === 'svg') {
-            if (oldNode.outerHTML !== newNode.outerHTML) {
-                oldNode.replaceWith(newNode.cloneNode(true));
-            }
+            if (oldNode.outerHTML !== newNode.outerHTML) oldNode.replaceWith(newNode.cloneNode(true));
             return;
         }
-
-        // Lindungi input yang sedang difokuskan pengguna
         if (isFocusedFormControl(oldNode)) return;
 
         syncAttributes(oldNode, newNode);
 
-        // Input/textarea/img/br/hr tidak perlu diff anak
-        if (oldNode.tagName === 'INPUT' || oldNode.tagName === 'TEXTAREA' || oldNode.tagName === 'IMG') {
-            return;
-        }
-
+        if (oldNode.tagName === 'INPUT' || oldNode.tagName === 'TEXTAREA' || oldNode.tagName === 'IMG') return;
         morphChildLists(oldNode, newNode);
     }
 
@@ -430,7 +415,6 @@
         const incoming = Array.from(newParent.childNodes);
         const existingAll = Array.from(oldParent.childNodes);
 
-        // Pisahkan node pelengkap (auxiliary) agar tidak ikut terhapus oleh morph!
         const preservedAux = [];
         const existing = [];
         for (const n of existingAll) {
@@ -442,7 +426,6 @@
             }
         }
 
-        // Indeks keyed node yang sudah ada
         const keyedOld = new Map();
         for (const n of existing) {
             const k = getNodeMatchKey(n);
@@ -460,10 +443,7 @@
             if (newKey && keyedOld.has(newKey) && !usedOld.has(keyedOld.get(newKey))) {
                 matchedOld = keyedOld.get(newKey);
             } else {
-                // Cari node sejenis terdekat dari cursor
-                while (oldCursor < existing.length && usedOld.has(existing[oldCursor])) {
-                    oldCursor++;
-                }
+                while (oldCursor < existing.length && usedOld.has(existing[oldCursor])) oldCursor++;
                 const cand = existing[oldCursor];
                 if (cand && !usedOld.has(cand)) {
                     const candKey = getNodeMatchKey(cand);
@@ -480,7 +460,6 @@
                 morphSingleNode(matchedOld, newChild);
             } else {
                 const clone = newChild.cloneNode(true);
-                // Sisipkan tepat sebelum node non-aux berikutnya atau sebelum aux di bagian bawah
                 let refNode = null;
                 for (let j = oldCursor; j < existing.length; j++) {
                     if (!usedOld.has(existing[j]) && existing[j].parentNode === oldParent) {
@@ -495,11 +474,8 @@
             }
         }
 
-        // Hapus sisa node lama yang tidak dipakai lagi (node auxiliary TIDAK pernah masuk daftar ini)
         for (const n of existing) {
-            if (!usedOld.has(n) && n.parentNode === oldParent) {
-                n.remove();
-            }
+            if (!usedOld.has(n) && n.parentNode === oldParent) n.remove();
         }
     }
 
@@ -510,9 +486,7 @@
         }
         const inner = rootEl ? rootEl.querySelectorAll('.rt95-matrix-wrap, .rt83-matrix-scroll, .al82-table-scroll, .table-responsive') : [];
         inner.forEach(el => {
-            if (el.scrollTop > 0 || el.scrollLeft > 0) {
-                scrollers.push({ el, top: el.scrollTop, left: el.scrollLeft });
-            }
+            if (el.scrollTop > 0 || el.scrollLeft > 0) scrollers.push({ el, top: el.scrollTop, left: el.scrollLeft });
         });
         return {
             winX: window.scrollX || window.pageXOffset || 0,
@@ -540,7 +514,6 @@
         const htmlStr = String(incomingHtml ?? '');
         const prevHtml = lastHtmlByEl.get(targetEl);
 
-        // Jika konten identik 100% dan elemen tidak kosong -> 0 sentuhan DOM!
         if (prevHtml === htmlStr && targetEl.childNodes.length > 0) {
             state.stats.identicalWipesSkipped++;
             return true;
@@ -556,7 +529,6 @@
             restoreContainerScrolls(scrollSnap);
             return true;
         } catch (err) {
-            // Fallback aman ke native innerHTML jika ada struktur DOM tidak biasa
             nativeInnerHtmlSet.call(targetEl, htmlStr);
             lastHtmlByEl.set(targetEl, htmlStr);
             restoreContainerScrolls(scrollSnap);
@@ -565,7 +537,7 @@
     }
 
     // =========================================================
-    // 5. INTERSEPTOR innerHTML SELEKTIF (FAST-PATH UNTUK 99,9% ELEMEN)
+    // 5. INTERSEPTOR innerHTML (ROUTE-SAFE: PINDAH RUTE = FULL RENDER)
     // =========================================================
     if (nativeInnerHtmlGet && nativeInnerHtmlSet) {
         Object.defineProperty(Element.prototype, 'innerHTML', {
@@ -582,7 +554,6 @@
 
                 const htmlStr = String(val ?? '');
 
-                // 1. Portal Siswa, Rekap Terpadu & Pita Analisis: selalu morph bila sudah punya isi!
                 if (id === 'sb92-portal-overlay' || id === 'rt95-terpadu-root' || id === 'rt95-analisis-toggle-wrap') {
                     if (this.childNodes.length > 0 && htmlStr.trim() !== '') {
                         applySurgicalMorph(this, htmlStr);
@@ -593,31 +564,39 @@
                     return;
                 }
 
-                // 2. Wadah Utama #app: morph saat pembaruan latar belakang di rute yang SAMA!
                 if (id === 'app') {
                     const curPath = getHashPath();
-                    const sameRoute = curPath === state.lastAppRoute;
+                    const isRouteSwitch = curPath !== state.lastRenderedRoute;
+
+                    // PINDAH RUTE -> SELALU RENDER PENUH BERSIH (ANTI GAGAL PINDAH HALAMAN!)
+                    if (isRouteSwitch) {
+                        state.lastRenderedRoute = curPath;
+                        state.stats.fullRouteRenders++;
+                        nativeInnerHtmlSet.call(this, htmlStr);
+                        lastHtmlByEl.set(this, htmlStr);
+                        return;
+                    }
+
                     const now = Date.now();
                     const isBgAuto = state.inLiveBgRouteUpdate || (
-                        (now - state.lastUserClickAt) > 1100 &&
-                        (now - state.lastHashChangeAt) > 900
+                        (now - state.lastUserClickAt) > 1200 &&
+                        (now - state.lastHashChangeAt) > 1000
                     );
 
-                    // Di halaman Login, jangan biarkan auto-pull latar belakang menimpa kartu login yang sudah tampil!
-                    if (isLoginRoute(curPath) && sameRoute && this.childNodes.length > 0 && isBgAuto) {
+                    // Di halaman Login, jangan biarkan auto-pull latar belakang menimpa kartu login
+                    if (isLoginRoute(curPath) && this.childNodes.length > 0 && isBgAuto) {
                         if (this.querySelector('input, form, button')) {
                             state.stats.loginFlickersBlocked++;
                             return;
                         }
                     }
 
-                    // Di halaman Guru/Admin/Kepsek rute sama saat pembaruan latar -> SURGICAL MORPH!
-                    if (sameRoute && this.childNodes.length > 0 && htmlStr.trim() !== '' && isBgAuto && !isLoginRoute(curPath)) {
+                    // Pembaruan latar belakang di rute yang SAMA -> SURGICAL MORPH!
+                    if (this.childNodes.length > 0 && htmlStr.trim() !== '' && isBgAuto && !isLoginRoute(curPath)) {
                         applySurgicalMorph(this, htmlStr);
                         return;
                     }
 
-                    state.lastAppRoute = curPath;
                     nativeInnerHtmlSet.call(this, htmlStr);
                     lastHtmlByEl.set(this, htmlStr);
                     return;
@@ -629,9 +608,9 @@
     }
 
     // =========================================================
-    // 6. CLICK-SAFE LIVE QUEUE PADA handleRouteChange & PORTAL SISWA
+    // 6. CLICK-SAFE LIVE QUEUE (HANYA UNTUK PEMBARUAN DI RUTE SAMA)
     // =========================================================
-    function scheduleIdleLiveFlush(origRouteFn) {
+    function scheduleIdleLiveFlush(origRouteFn, expectedRoute) {
         if (!state.queuedBgRouteUpdate) {
             state.queuedBgRouteUpdate = true;
             state.queuedSinceAt = Date.now();
@@ -640,29 +619,18 @@
         if (state.idleCheckTimer) return;
 
         state.idleCheckTimer = setInterval(() => {
-            if (!state.queuedBgRouteUpdate) {
-                clearInterval(state.idleCheckTimer);
-                state.idleCheckTimer = 0;
-                updateQuietHint(false);
+            if (!state.queuedBgRouteUpdate || getHashPath() !== expectedRoute) {
+                cancelQueuedBgUpdate();
                 return;
             }
-
             if (isClickSafeBusy()) {
-                // Tampilkan indikator mikro halus hanya jika menunggu lama (> 2,5 dtk saat sedang mengetik/modal)
-                if ((Date.now() - state.queuedSinceAt) > 2500) {
-                    updateQuietHint(true);
-                }
+                if ((Date.now() - state.queuedSinceAt) > 2500) updateQuietHint(true);
                 return;
             }
 
-            // Kursor, sentuhan & input sudah diam -> terapkan live update mulus lewat DOM Morphing!
-            state.queuedBgRouteUpdate = false;
-            clearInterval(state.idleCheckTimer);
-            state.idleCheckTimer = 0;
-            updateQuietHint(false);
+            cancelQueuedBgUpdate();
             state.stats.clickSafeAutoFlushed++;
 
-            // Hapus pil manual Tahap 94 jika sempat muncul karena sekarang sudah diterapkan otomatis
             const oldPill = document.getElementById('sf94-update-pill');
             if (oldPill) oldPill.remove();
 
@@ -677,26 +645,31 @@
     }
 
     function installOutermostLiveMorphHooks() {
-        // A. Bungkus handleRouteChange di lapisan terluar (sesudah Tahap 94.2)
         if (!state.routeWrapped && typeof window.handleRouteChange === 'function' && !window.handleRouteChange._isLm97Wrapped) {
             const origHandleRoute = window.handleRouteChange;
             window.handleRouteChange = function lm97LiveMorphRoute(...args) {
                 const curPath = getHashPath();
+                const isRouteSwitch = curPath !== state.lastRenderedRoute;
+
+                // PINDAH KE HALAMAN BARU -> LANGSUNG JALAN TANPA HAMBATAN!
+                if (isRouteSwitch) {
+                    cancelQueuedBgUpdate();
+                    state.inLiveBgRouteUpdate = false;
+                    return origHandleRoute.apply(this, args);
+                }
+
                 const now = Date.now();
-                const isUserDriven = (now - state.lastUserClickAt) < 1200 || (now - state.lastHashChangeAt) < 900;
-                const isSameRoute = curPath === state.lastAppRoute;
+                const isUserDriven = (now - state.lastUserClickAt) < 1200 || (now - state.lastHashChangeAt) < 950;
                 const appEl = document.getElementById('app');
 
-                // 1. Login DOM Freeze: halaman login sudah tampil & bukan aksi klik pengguna -> abaikan render ulang Cloud!
-                if (isLoginRoute(curPath) && isSameRoute && !isUserDriven && appEl && appEl.querySelector('input, form, button')) {
+                if (isLoginRoute(curPath) && !isUserDriven && appEl && appEl.querySelector('input, form, button')) {
                     state.stats.loginFlickersBlocked++;
                     return;
                 }
 
-                // 2. Halaman Guru / Admin / Kepsek pada rute sama (pembaruan latar belakang)
-                if (isStaffRoute(curPath) && isSameRoute && !isUserDriven) {
+                if (isStaffRoute(curPath) && !isUserDriven) {
                     if (isClickSafeBusy()) {
-                        scheduleIdleLiveFlush(origHandleRoute);
+                        scheduleIdleLiveFlush(origHandleRoute, curPath);
                         return;
                     }
                     state.inLiveBgRouteUpdate = true;
@@ -708,21 +681,16 @@
                     }
                 }
 
-                // 3. Navigasi normal oleh pengguna -> batalkan antrean lama & jalankan normal
-                state.queuedBgRouteUpdate = false;
-                updateQuietHint(false);
-                state.lastAppRoute = curPath;
+                cancelQueuedBgUpdate();
                 return origHandleRoute.apply(this, args);
             };
             window.handleRouteChange._isLm97Wrapped = true;
             state.routeWrapped = true;
         }
 
-        // B. Bungkus sb92RefreshStudentData (Portal Siswa) agar auto-poll 30 dtk menunggu sentuhan selesai
         if (!state.studentPollWrapped && typeof window.sb92RefreshStudentData === 'function' && !window.sb92RefreshStudentData._isLm97Wrapped) {
             const origRefreshStu = window.sb92RefreshStudentData;
             window.sb92RefreshStudentData = async function lm97ClickSafeStudentRefresh(notifyUser = false) {
-                // Jika cek otomatis latar (bukan klik manual siswa) dan siswa sedang menyentuh/menggulir HP -> tunda sebentar
                 if (!notifyUser && isClickSafeBusy()) {
                     setTimeout(() => {
                         if (document.getElementById('sb92-portal-overlay') && !isClickSafeBusy()) {
@@ -743,16 +711,14 @@
     // =========================================================
     window.lm97Inspect = function () {
         const info = {
-            versi: 'Tahap 97 (Live Auto-Update DOM Morphing)',
-            ruteAktif: state.lastAppRoute || getHashPath(),
+            versi: 'Tahap 97.1 (Route-Safe Live Morph)',
+            ruteTerakhirRender: state.lastRenderedRoute || getHashPath(),
+            pindahHalamanPenuh: state.stats.fullRouteRenders,
             domMorphDiterapkan: state.stats.morphApplied,
             wipeIdentikDilewati: state.stats.identicalWipesSkipped,
             kedipLoginDicegah: state.stats.loginFlickersBlocked,
             updateDitahanSaatKlik: state.stats.clickSafeQueued,
-            updateOtomatisSaatDiam: state.stats.clickSafeAutoFlushed,
-            panelPelengkapDipertahankan: state.stats.auxNodesPreserved,
-            listenerDobelDicegah: state.stats.dupListenersPrevented,
-            hookAktif: `Route:${state.routeWrapped ? 'YA' : 'TIDAK'} | Siswa:${state.studentPollWrapped ? 'YA' : 'TIDAK'}`
+            updateOtomatisSaatDiam: state.stats.clickSafeAutoFlushed
         };
         console.table([info]);
         return info;
@@ -760,13 +726,12 @@
 
     window.addEventListener('hashchange', () => {
         state.lastHashChangeAt = Date.now();
-        state.queuedBgRouteUpdate = false;
-        updateQuietHint(false);
+        cancelQueuedBgUpdate();
     }, true);
 
     window.addEventListener('DOMContentLoaded', () => {
         ensureStabilizerStyles();
-        state.lastAppRoute = getHashPath();
+        state.lastRenderedRoute = getHashPath();
         setTimeout(installOutermostLiveMorphHooks, 820);
     });
 
